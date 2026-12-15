@@ -66,6 +66,10 @@ func (a *App) gatewayView(ctx context.Context, q ctlQuery, id string) (map[strin
 		m["availableCapabilities"] = parseList(runtime)
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, err
+	} else if gw32R4B(m) {
+		// R4B ships with capability reporting. An unverified FEM or an
+		// unavailable SPI driver must not inherit the shipment's upper bound.
+		m["availableCapabilities"] = []any{}
 	}
 	return m, nil
 }
@@ -328,18 +332,8 @@ func (a *App) newTask(ctx context.Context, tx *sql.Tx, actor, key string, req ma
 	if Str(g, "state") != "ACTIVE" {
 		return 0, "", nil, Problem(409, "GATEWAY_INACTIVE", "gateway is not active")
 	}
-	supported := false
-	capabilityKey := "capabilities"
-	if _, ok := g["availableCapabilities"]; ok {
-		capabilityKey = "availableCapabilities"
-	}
-	for _, x := range List(g, capabilityKey) {
-		if x == op {
-			supported = true
-		}
-	}
-	if !supported {
-		return 0, "", nil, Problem(422, "CAPABILITY_UNSUPPORTED", "signed gateway capability does not support this operation")
+	if !gw32Has(g, op) {
+		return 0, "", nil, Problem(422, "CAPABILITY_UNSUPPORTED", "operation unavailable for this gateway")
 	}
 	if op == "PERIPHERAL_NOTIFY" && Num(params, "timeoutMs") > t.UnixMilli()-Now() {
 		return 0, "", nil, Problem(422, "INVALID_TIMEOUT", "peripheral timeout exceeds task TTL")
@@ -926,6 +920,72 @@ func (a *App) ingressCommands(w http.ResponseWriter, r *http.Request) {
 	}
 	JSON(w, 200, map[string]any{"commands": commands})
 }
+
+// Use server receipt time for device-bound commands and credentials.
+func r4bReportFresh(received sql.NullInt64) bool {
+	age := Now() - received.Int64
+	return received.Valid && age >= 0 && age < 90000
+}
+
+// Check the live R4B capability set at first dispatch, in the same transaction
+// that records the attempt. A queued task can outlive a driver or nRF reboot.
+// An already sent task keeps its original identity and recovery path.
+func (a *App) commandBlocked(ctx context.Context, tx *sql.Tx, id string, cmd map[string]any) (bool, error) {
+	if blocked, err := a.networkCommandBlocked(ctx, tx, id, cmd); err != nil || blocked {
+		return blocked, err
+	}
+	var state, model, hw string
+	var received sql.NullInt64
+	err := tx.QueryRowContext(ctx, `SELECT t.state,g.model,g.hardware_version,r.received_at_ms
+		FROM command_tasks t JOIN gateways g ON g.gateway_id=t.gateway_id
+		LEFT JOIN gateway_runtime_capabilities r ON r.gateway_id=g.gateway_id
+		WHERE t.task_id=? AND t.gateway_id=?`, Str(cmd, "taskId"), id).Scan(&state, &model, &hw, &received)
+	if err != nil {
+		return true, err
+	}
+	if state != "queued" || !isR4BIdentity(model, hw) {
+		return false, nil
+	}
+	if !r4bReportFresh(received) {
+		return true, nil
+	}
+	g, err := a.gatewayView(ctx, tx, id)
+	if err != nil {
+		return true, err
+	}
+	op, params := Str(cmd, "type"), Obj(cmd, "parameters")
+	if !gw32Has(g, op) {
+		return true, nil
+	}
+	switch op {
+	case "CONFIGURE":
+		if Str(params, "sourceSnapshotId") != "" && !gw32Has(g, "CONFIG_SNAPSHOT_1") {
+			return true, nil
+		}
+		err = a.validateGatewayConfiguration(ctx, tx, g, Obj(params, "configuration"))
+	case "FIRMWARE_UPGRADE":
+		component, componentErr := firmwareComponent(params)
+		if componentErr != nil || component == "NRF54" && !gw32Has(g, "NRF54_UART_DFU_1") {
+			return true, nil
+		}
+		err = a.checkFirmwareComponent(ctx, tx, Str(params, "artifactId"), g, Str(params, "expectedFirmwareVersion"), component)
+	case "PERIPHERAL_NOTIFY", "PERIPHERAL_DISCONNECT":
+		err = gw32Require(g, "PERIPHERAL_BRIDGE_1", Str(params, "radio")+"_BLE_PERIPHERAL")
+	case "DIAGNOSTICS":
+		err = a.validateGW32Task(ctx, tx, g, op, params)
+	default:
+		if gw32GattTask(op) {
+			// Do not reserve a second connection or reject our own claim.
+			err = gw32GattCapabilities(g, op, params)
+		}
+	}
+	var api *APIError
+	if errors.As(err, &api) && (api.Status == 409 || api.Status == 422) {
+		return true, nil
+	}
+	return err != nil, err
+}
+
 func (a *App) PullCommands(ctx context.Context, g string) ([]any, error) {
 	tx, e := a.Management.BeginTx(ctx, nil)
 	if e != nil {
@@ -958,7 +1018,7 @@ func (a *App) PullCommands(ctx context.Context, g string) ([]any, error) {
 		if e = json.Unmarshal([]byte(v.raw), &m); e != nil {
 			return nil, e
 		}
-		blocked, blockErr := a.networkCommandBlocked(ctx, tx, g, m)
+		blocked, blockErr := a.commandBlocked(ctx, tx, g, m)
 		if blockErr != nil {
 			return nil, blockErr
 		}
@@ -1059,7 +1119,7 @@ func (a *App) dispatchControl(ctx context.Context) error {
 		return e
 	}
 	if kind == "command" {
-		blocked, blockErr := a.networkCommandBlocked(ctx, tx, g, pm(raw))
+		blocked, blockErr := a.commandBlocked(ctx, tx, g, pm(raw))
 		if blockErr != nil {
 			return blockErr
 		}

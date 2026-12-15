@@ -40,19 +40,7 @@ func (a *App) componentArtifact(w http.ResponseWriter, r *http.Request) {
 		if err != nil || target != component || Str(m, "sha256") != hash {
 			continue
 		}
-		match := func(key, value string) bool {
-			list := List(m, key)
-			if len(list) == 0 {
-				return key != "compatibleModels"
-			}
-			for _, x := range list {
-				if x == value {
-					return true
-				}
-			}
-			return false
-		}
-		if !match("compatibleModels", Str(g, "model")) || !match("hardwareVersions", Str(g, "hardwareVersion")) {
+		if !firmwareTargetMatches(m, g) {
 			continue
 		}
 		JSON(w, 200, map[string]any{"artifactId": artifact, "component": component, "firmwareVersion": version, "imageSha256": hash, "sizeBytes": size})

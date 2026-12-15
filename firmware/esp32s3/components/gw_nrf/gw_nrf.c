@@ -336,7 +336,8 @@ esp_err_t gw_nrf_init(gw_nrf_batch_fn callback, void *ctx) {
   esp_err_t e = uart_param_config(PORT, &cfg);
   if (e)
     return e;
-  e = uart_set_pin(PORT, 17, 18, 15, 16);
+  e = uart_set_pin(PORT, CONFIG_GW_UART_TX_GPIO, CONFIG_GW_UART_RX_GPIO,
+                   CONFIG_GW_UART_RTS_GPIO, CONFIG_GW_UART_CTS_GPIO);
   if (e)
     return e;
   /* Release reset. No reset is performed just because a serial handshake

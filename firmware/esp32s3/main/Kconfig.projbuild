@@ -1,4 +1,11 @@
 menu "GW32 gateway"
+config GW_BOARD_R4B_POE
+    bool "GW32 R4B PoE with CH390H and AT2401C (88272871 TENT R3)"
+    default n
+    help
+        Use the dedicated sdkconfig.gw32-r4b-poe defaults with this board.
+        Build-time checks reject conflicting pin mappings. This setting does
+        not enable an automatic setup window or authorize a controller reset.
 config GW_REQUIRE_FLASH_ENCRYPTION
     bool "Require encrypted flash before accessing factory secrets"
     default y
@@ -39,14 +46,18 @@ config GW_ETH_RESET
     default -1
 config GW_UART_TX_GPIO
     int "nRF UART TX GPIO"
+    range 0 48
     default 17
 config GW_UART_RX_GPIO
     int "nRF UART RX GPIO"
+    range 0 48
     default 18
 config GW_UART_RTS_GPIO
     int "nRF UART RTS GPIO"
+    range 0 48
     default 15
 config GW_UART_CTS_GPIO
     int "nRF UART CTS GPIO"
+    range 0 48
     default 16
 endmenu

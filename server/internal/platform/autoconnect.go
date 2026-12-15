@@ -3,7 +3,6 @@ package platform
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"time"
 )
@@ -367,20 +366,12 @@ func (a *App) createAutomaticTask(ctx context.Context, rule autoCandidateRule, a
 	if n > 0 {
 		return false, nil
 	}
-	var caps string
-	if e = tx.QueryRowContext(ctx, "SELECT capabilities_json FROM gateways WHERE gateway_id=?", adv.Gateway).Scan(&caps); e != nil {
+	gateway, e := a.gatewayView(ctx, tx, adv.Gateway)
+	if e != nil {
 		return false, e
 	}
-	var capabilities []string
-	_ = json.Unmarshal([]byte(caps), &capabilities)
-	have := map[string]bool{}
-	for _, c := range capabilities {
-		have[c] = true
-	}
-	for _, c := range []string{"GW32_CONTROL_PROFILE_1", "GW32_CAPTURE_CONTEXT_1", "NRF54_BLE_GATT_CENTRAL", "NRF54_BLE_GATT_SERVICE_DISCOVERY"} {
-		if !have[c] {
-			return false, nil
-		}
+	if gw32Require(gateway, autoConnectCapabilities...) != nil {
+		return false, nil
 	}
 	key := pipeStable("auto", []any{adv.Namespace, adv.Gateway, rule.ID, rule.Revision, adv.Event, uuid.UUID})
 	trigger := map[string]any{"advEventId": adv.Event, "uuidEventId": source.Event, "ruleId": rule.ID, "ruleRevision": rule.Revision, "serviceUuid": uuid.UUID, "wireBits": uuid.WireBits, "maxAgeMs": maxAge}

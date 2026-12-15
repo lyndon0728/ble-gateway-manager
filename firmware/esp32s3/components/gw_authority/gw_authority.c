@@ -1,4 +1,5 @@
 #include "gw_authority.h"
+#include "gw_board.h"
 #include "gw_core.h"
 #include "mbedtls/base64.h"
 #include "mbedtls/sha256.h"
@@ -226,7 +227,8 @@ cJSON *gw_authority_factory_image(const char *component) {
       strlen(s(m, "sha256")) != 64 ||
       !contains(cJSON_GetObjectItemCaseSensitive(m, "compatibleModels"),
                 model) ||
-      (hw && cJSON_GetArraySize(hw) && !contains(hw, hardware)) ||
+      ((gw_board_is_r4b_poe(model, hardware) || (hw && cJSON_GetArraySize(hw))) &&
+       (!cJSON_IsArray(hw) || !contains(hw, hardware))) ||
       !cJSON_IsNumber(size) || !isfinite(size->valuedouble) ||
       size->valuedouble < 32 || size->valuedouble > UINT32_MAX ||
       floor(size->valuedouble) != size->valuedouble ||

@@ -1,5 +1,7 @@
 # 蓝牙网关私有部署服务器
 
+2026-12-15 同步 [R4B PoE 与 AT2401C 网关](../docs/gw32-r4b-poe-review.md)。后端和嵌入网页须一起发布，网关概况展示网口、Wi-Fi、活动上行和两个组件的版本证据。上线前按 [R4B 补充单](../docs/manual-tests/r4b-poe.md)复测。
+
 这是服务于自有网关、由客户开发业务应用的服务器实现。软件运行在客户服务器上，提供设备管理、可靠上下行、按规则解析或原样转发、持久投递与应用确认；不包含定位功能，也不内置客户业务系统。
 
 当前软件版本为 `0.4.0`，API 契约 `1.11.0`，兼容原 1.0 数据及 GW32 1.1 采集与控制扩展，新增 AI 资料导入、模板审阅发布、受限解析器及从设备绑定。服务器原有实现及运行边界见 [实现范围](docs/implementation-status.md)，0.3.0 前端与联调记录见 [前端实现说明](docs/frontend-implementation.md)。`REFERENCE_GW`、`reference_sensor` 和 GW32 模拟 profile 均不代表实机已验证。真实固件需要按 [网关协议](docs/gateway-protocol.md) 及 [UART 协议](docs/gateway-uart-protocol.md) 实现并联调；软件联调方式见 [1.1 对接说明](docs/protocol-v11-integration.md)。

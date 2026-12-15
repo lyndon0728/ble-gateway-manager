@@ -32,6 +32,7 @@ static esp_partition_t slot0 = {.size = 4096, .label = "ota_0"},
 static esp_app_desc_t description = {.version = "v1"};
 static const esp_partition_t *running = &slot0;
 static char public_base64[64];
+static const char *test_hardware = "R2";
 const char *gw_action_string(const cJSON *o, const char *k) {
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k);
     return cJSON_IsString(v) ? v->valuestring : "";
@@ -93,7 +94,7 @@ esp_err_t gw_factory_get_string(const char *key, char *out, size_t cap) {
         snprintf(out, cap, "{\"release-test\":\"%s\"}", public_base64);
         return ESP_OK;
     }
-    snprintf(out, cap, "%s", !strcmp(key, "model") ? "GW32I33V2" : "R2");
+    snprintf(out, cap, "%s", !strcmp(key, "model") ? "GW32I33V2" : test_hardware);
     return ESP_OK;
 }
 void esp_fill_random(void *p, size_t n) { memset(p, 5, n); }
@@ -532,6 +533,37 @@ static void local_signed_field(const char *key, cJSON *value) {
     free(raw);
     cJSON_Delete(m);
 }
+static void r4b_manifest_tests(void) {
+    test_hardware = "R4B";
+    const char *invalid[] = {NULL, "[]", "[\"R4\"]", "[\"R4B\",false]"};
+    for (unsigned nrf = 0; nrf < 2; nrf++) {
+        for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
+            cJSON *c = setup(nrf != 0), *details = NULL;
+            if (invalid[i])
+                local_signed_field("hardwareVersions", cJSON_Parse(invalid[i]));
+            assert(gw_ota_execute(c, 100000, &details) == ESP_ERR_INVALID_ARG);
+            assert(!begin_count && !erase_count && !uart_chunks && !boots && !*owner);
+            cJSON_Delete(c);
+            cJSON_Delete(details);
+            if (!nrf) {
+                local_check("OTA_BEGIN", local_begin_body(), 100000, "INVALID_ARGUMENT");
+                assert(!begin_count && !erase_count && !*owner);
+            }
+        }
+        cJSON *c = setup(nrf != 0), *m = NULL;
+        local_signed_field("hardwareVersions", cJSON_Parse("[\"R4\",\"R4B\"]"));
+        assert(verify_manifest(c, verification, &m) == ESP_OK);
+        cJSON_Delete(m);
+        cJSON_Delete(c);
+    }
+    local_setup();
+    local_signed_field("hardwareVersions", cJSON_Parse("[\"R4B\"]"));
+    local_check("OTA_BEGIN", local_begin_body(), 100000, "OK");
+    assert(begin_count == 1);
+    local_check("OTA_ABORT", local_body(), 100000, "OK");
+    test_hardware = "R2";
+    puts("PASS: R4B requires a signed hardware match before local or remote ESP/nRF writes");
+}
 static void local_tests(void) {
     local_setup();
     local_signed_field("sizeBytes", NULL);
@@ -840,6 +872,7 @@ static void nrf_restart_stages(void) {
     puts("PASS: nRF upload reboot is interrupted, ambiguous FINISH is not rollback");
 }
 int main(void) {
+    r4b_manifest_tests();
     local_tests();
     remote_boundaries();
     nrf_restart_stages();

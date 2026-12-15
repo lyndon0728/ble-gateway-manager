@@ -1,5 +1,7 @@
 # 网关管理平台对接需求清单
 
+**R4B 补充要求**　2026-12-15 起，[GW32 R4B](../../docs/gw32-r4b-poe-review.md) 须分开展示签名授权、运行能力、最近上行及双组件库存。供电来源未知。无运行报告时关闭设备操作。首次下发和凭据领取要求能力报告在 90 s 内有效。两组件固件均须显式匹配 R4B。
+
 版本：1.2 · 日期：2026-11-19 · 统一标准：`GW32-E2E-1.1`
 
 本文定义网关管理平台与 ESP32-S3、nRF54L15 贯通所需的业务、接口和验收要求，补充现有整个平台需求，不替换用户、项目、数据处理、客户投递、AI、部署和运维等既有功能。统一裁决见[端到端标准](../../docs/gateway-end-to-end-standard.md)；开发落点见[平台开发文档](gateway-platform-development.md)。
@@ -163,6 +165,6 @@
 | nRF 传输中重启 / C11 | 按 journal 区分传输中断、FINISH 不确定状态和试启动，核验实际镜像后确认 | 断电实测；重新传输仍须有效授权并从 0 BEGIN，不强制同任务自动重传。 |
 | Beacon V2 / C12 | 正式 Schema、平台编译/容量校验、字段掩码界面、离线预览及两 radio 实现 | 按目标能力放行并完成 BFLT 实板向量，不能因软件测试通过而开启未经验证的角色组合。 |
 
-新增能力包括 `NRF54_BLE_FILTER_V2`、`ESP32_BLE_FILTER_V2`、`PERIPHERAL_BRIDGE_1`、`PERIPHERAL_NOTIFY`、`PERIPHERAL_DISCONNECT`、`COMPONENT_INVENTORY_1`、`CONFIG_SNAPSHOT_1`、`SIGNED_TIME_1`；既有能力继续保留。平台在已有运行报告时依据 availableCapabilities 放行，签名清单仍为授权上限。旧设备继续使用既有合同，不通过猜测能力启用新端点。
+新增能力包括 `NRF54_BLE_FILTER_V2`、`ESP32_BLE_FILTER_V2`、`PERIPHERAL_BRIDGE_1`、`PERIPHERAL_NOTIFY`、`PERIPHERAL_DISCONNECT`、`COMPONENT_INVENTORY_1`、`CONFIG_SNAPSHOT_1`、`SIGNED_TIME_1`；既有能力继续保留。R4B 在首次报告前视为无可用能力。平台在已有运行报告时依据 availableCapabilities 放行，签名清单仍为授权上限。旧设备继续使用既有合同，不通过猜测能力启用新端点。
 
 平台 Go 测试、前端类型检查/构建和输入测试已执行；ESP/nRF 主机测试及目标构建的具体范围见[三方实现记录](../../docs/gateway-alignment-implementation.md)与各固件验证文件。AT-01～11 仍须记录固定硬件、固件、平台版本和故障注入证据，不能以接口已实现代替联合实板验收。

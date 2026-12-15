@@ -166,19 +166,7 @@ func (a *App) putComponent(w http.ResponseWriter, r *http.Request) {
 			RespondError(w, r, ge)
 			return
 		}
-		compatible := func(k, v string) bool {
-			l := List(signed, k)
-			if len(l) == 0 {
-				return k != "compatibleModels"
-			}
-			for _, x := range l {
-				if x == v {
-					return true
-				}
-			}
-			return false
-		}
-		if !compatible("compatibleModels", Str(g, "model")) || !compatible("hardwareVersions", Str(g, "hardwareVersion")) {
+		if !firmwareTargetMatches(signed, g) {
 			Fail(w, r, 422, "COMPONENT_ARTIFACT_MISMATCH", "artifact is incompatible with this hardware")
 			return
 		}

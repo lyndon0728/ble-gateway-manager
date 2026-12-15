@@ -1,5 +1,7 @@
 # 网关管理平台贯通开发文档
 
+**2026-12-15 R4B 适配**　[审查与对接记录](../../docs/gw32-r4b-poe-review.md)列出判定和测试入口。`gatewayView` 区分无报告的旧设备和 R4B，`commandBlocked` 在首次下发时复核当前交集。网络补丁、快照恢复与对账共用完整接口验证。`firmwareTargetMatches` 统一任务、制品和组件确认的硬件范围。网页与 Go 嵌入资源同步构建。
+
 版本：1.2 · 日期：2026-11-19 · 统一标准：`GW32-E2E-1.1`
 
 本文是[平台对接需求](gateway-platform-requirements.md)的实现与联调说明。跨端规则以[端到端标准](../../docs/gateway-end-to-end-standard.md)为统一裁决；精确字段保留在[平台协议](gateway-protocol.md)、[UART 协议](gateway-uart-protocol.md)、[配网接口](network-provisioning-integration.md)和 Schema/OpenAPI。本版对应平台、ESP32-S3/nRF54L15 0.3.0 的源码实现；软件验证与实板验收分别记录，完整交付范围见[三方实现记录](../../docs/gateway-alignment-implementation.md)。

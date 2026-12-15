@@ -21,7 +21,8 @@ vendor = component / "vendor" / "monocypher"
 crypto = [vendor / "monocypher.c", vendor / "monocypher-ed25519.c"]
 include_dirs = [tests / "action_stubs", component.parent / "gw_nrf" / "include",
                 component.parent / "gw_http" / "include", tests / "gatt_stubs",
-                component / "include", component.parent / "gw_wire" / "include", vendor, cjson]
+                component / "include", component.parent / "gw_wire" / "include",
+                component.parent / "gw_core" / "include", vendor, cjson]
 base = [args.compiler, *args.compiler_arg, "-std=c11", "-Wall", "-Wextra", "-Werror"]
 base += ["-I" + str(path) for path in include_dirs]
 libraries = ["-lm"] if sys.platform != "win32" else []

@@ -3,14 +3,17 @@ param(
     [string]$ToolsRoot = "$env:LOCALAPPDATA/GW32/espressif",
     [string]$BuildDirectory = 'build',
     [string]$AsciiBuildRoot = "$env:LOCALAPPDATA/GW32/builds",
-    [switch]$LocalSetupTest
+    [switch]$LocalSetupTest,
+    [switch]$R4BPoe
 )
 $ErrorActionPreference = 'Stop'
 $projectRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $sdkFull = [IO.Path]::GetFullPath($SdkRoot)
 $toolsFull = [IO.Path]::GetFullPath($ToolsRoot)
-if ($LocalSetupTest -and -not $PSBoundParameters.ContainsKey('BuildDirectory')) {
-    $BuildDirectory = 'build-local-setup-test'
+if ($LocalSetupTest -and $R4BPoe) { throw 'Choose only one build profile.' }
+$profile = if ($R4BPoe) { 'gw32-r4b-poe' } elseif ($LocalSetupTest) { 'local-setup-test' }
+if ($profile -and -not $PSBoundParameters.ContainsKey('BuildDirectory')) {
+    $BuildDirectory = "build-$profile"
 }
 if ($sdkFull -match '[^\x00-\x7F]' -or $toolsFull -match '[^\x00-\x7F]') {
     throw 'The SDK and toolchain paths must contain ASCII characters only on Windows.'
@@ -29,7 +32,7 @@ if ($projectRoot -match '[^\x00-\x7F]') {
     $stageProject = Join-Path $stage 'firmware/esp32s3'
     $sharedSource = [IO.Path]::GetFullPath((Join-Path $projectRoot '../nrf54l15/src'))
     New-Item -ItemType Directory -Force -Path $stageProject | Out-Null
-    robocopy $projectRoot $stageProject /E /XJ /XD build managed_components /NFL /NDL /NJH /NJS /NC /NS | Out-Null
+    robocopy $projectRoot $stageProject /E /XJ /XD build build-* managed_components /NFL /NDL /NJH /NJS /NC /NS | Out-Null
     if ($LASTEXITCODE -gt 7) { throw 'Failed to prepare ASCII firmware source copy' }
     robocopy $sharedSource (Join-Path $stage 'firmware/nrf54l15/src') /E /XJ /NFL /NDL /NJH /NJS /NC /NS | Out-Null
     if ($LASTEXITCODE -gt 7) { throw 'Failed to prepare shared UART codec source copy' }
@@ -40,22 +43,26 @@ if ($projectRoot -match '[^\x00-\x7F]') {
 Push-Location -LiteralPath $projectRoot
 try {
     $idfArguments = @('-B', $BuildDirectory)
-    if ($LocalSetupTest) {
+    if ($profile) {
         # SDKCONFIG_DEFAULTS does not override a cached sdkconfig. Keep this
-        # evaluation profile isolated from every board/production configuration.
+        # profile isolated from every other board configuration.
         $testBuildFull = if ([IO.Path]::IsPathRooted($BuildDirectory)) {
             [IO.Path]::GetFullPath($BuildDirectory)
         } else {
             [IO.Path]::GetFullPath((Join-Path $projectRoot $BuildDirectory))
         }
         if (Test-Path -LiteralPath $testBuildFull) {
-            throw 'LocalSetupTest requires a new BuildDirectory. Choose a fresh directory; no existing build/configuration will be overwritten.'
+            throw "$profile requires a fresh BuildDirectory."
         }
         New-Item -ItemType Directory -Path $testBuildFull | Out-Null
-        $testSdkconfig = Join-Path $testBuildFull 'sdkconfig.local-setup-test'
-        $testDefaults = (Join-Path $projectRoot 'sdkconfig.defaults') + ';' + (Join-Path $projectRoot 'sdkconfig.local-setup-test')
+        $testSdkconfig = Join-Path $testBuildFull "sdkconfig.$profile"
+        $testDefaults = (Join-Path $projectRoot 'sdkconfig.defaults') + ';' + (Join-Path $projectRoot "sdkconfig.$profile")
         $idfArguments += @('-D', "SDKCONFIG=$testSdkconfig", '-D', "SDKCONFIG_DEFAULTS=$testDefaults")
-        Write-Output 'Local setup evaluation profile: first unconfigured boot may open one 600-second setup window. A verified production authorization/button design is still required.'
+        if ($R4BPoe) {
+            Write-Output 'GW32 R4B PoE with CH390H and SW1. Automatic setup and nRF reset are disabled.'
+        } else {
+            Write-Output 'Local setup evaluation profile: first unconfigured boot may open one 600-second setup window. A verified production authorization/button design is still required.'
+        }
     }
     & idf.py @idfArguments build
     if ($LASTEXITCODE -ne 0) { throw 'ESP32-S3 target build failed' }

@@ -1,5 +1,7 @@
 # GW32 网关详细需求与验收清单
 
+**2026-12-15 板型补充**　支持 CH390H 以太网、Wi-Fi 和双组件按板升级。供电方式与活动网络分开记录，保留双射频扫描、过滤、广播及自动连接。 适用条件和验收方法见 [GW32 R4B PoE 审查记录](gw32-r4b-poe-review.md)。
+
 文档版本：1.3；更新日期：2026-11-19；对应 nRF 应用：`gw-nrf54l15/0.3.0`、ESP `0.3.0`；统一标准：**[GW32-E2E-1.1](gateway-end-to-end-standard.md)**。本次落实三方对齐源码，保留原93条需求及18项ACC；Beacon组合掩码使用独立BFLT编号。实现与制造前置条件见[交付记录](gateway-alignment-implementation.md)，软件验证和整机验收分别记录。
 
 本文把用户需求拆分为可实现、可联调和可验收的条目。二进制字段以 [UART 协议](../server/docs/gateway-uart-protocol.md) 为准；服务器消息字段以 [服务器协议](../server/docs/gateway-protocol.md)、[消息 Schema](../server/internal/platform/assets/message-contracts.schema.json) 和 [OpenAPI](../server/internal/platform/assets/openapi.json) 为准。端到端流程见 [对接指南](gateway-integration.md)。
@@ -142,7 +144,7 @@ ESP 主机的模块、持久化事务、网络恢复、任务和升级执行细�
 
 | 编号 | 优先级 | 要求 | 实现/验收边界 |
 | --- | --- | --- | --- |
-| NET-001 | P0 | 管理以太网/Wi-Fi STA 的启停、DHCP/静态 IPv4、DNS 和上行优先级 | 平台/ESP 驱动已有；CH390 引脚和真实网络待测 |
+| NET-001 | P0 | 管理以太网/Wi-Fi STA 的启停、DHCP/静态 IPv4、DNS 和上行优先级 | R4B 的 CH390H 已按网表配置，真实网络待测 |
 | NET-002 | P0 | Wi-Fi 密码通过本地安全流程存储，服务器任务仅用 credentialRef | 本地 Security2/加密凭据及平台秘密安装扩展已有；实测待验收 |
 | NET-003 | P0 | 网络变更先存候选，逐个变更接口绑定连接探测，收到应用结果 ACK 后提交 | ESP 生产事务与绑定探测代码/主机测试；真实路由待测 |
 | NET-004 | P0 | 超时或提交前重启回滚到最后可用网络，保留身份、spool 与任务结果 | ESP 恢复代码/主机测试；实机故障注入待验收 |

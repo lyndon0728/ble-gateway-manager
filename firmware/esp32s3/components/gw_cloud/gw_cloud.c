@@ -340,7 +340,8 @@ static void merge(cJSON *dst, const cJSON *patch) {
   const cJSON *v;
   cJSON_ArrayForEach(v, patch) {
     cJSON *old = cJSON_GetObjectItemCaseSensitive(dst, v->string);
-    if (cJSON_IsObject(v) && cJSON_IsObject(old) && strcmp(v->string, "ipv4"))
+    if (cJSON_IsObject(v) && cJSON_IsObject(old) && strcmp(v->string, "ipv4") &&
+        strcmp(v->string, "beaconFilterV2"))
       merge(old, v);
     else
       put(dst, v->string, cJSON_Duplicate(v, true));
@@ -356,25 +357,28 @@ static cJSON *default_radio(void) {
 }
 static cJSON *configuration(void) {
   cJSON *cfg = gw_store_get_json("cloud/configuration");
-  if (cfg) {
-    if (!cJSON_GetObjectItemCaseSensitive(cfg, "upload"))
-      cJSON_AddItemToObject(
-          cfg, "upload",
-          cJSON_Parse("{\"batchMaxRecords\":64,\"flushIntervalMs\":250}"));
-    return cfg;
+  if (!cfg) {
+    cfg = cJSON_CreateObject();
+    cJSON *radios = cJSON_AddObjectToObject(cfg, "radios");
+    cJSON_AddItemToObject(radios, "nrf54", default_radio());
+    cJSON_AddItemToObject(radios, "esp32", default_radio());
   }
-  cfg = cJSON_CreateObject();
-  cJSON_AddItemToObject(
-      cfg, "upload",
-      cJSON_Parse("{\"batchMaxRecords\":64,\"flushIntervalMs\":250}"));
-  cJSON *radios = cJSON_AddObjectToObject(cfg, "radios");
-  cJSON_AddItemToObject(radios, "nrf54", default_radio());
-  cJSON_AddItemToObject(radios, "esp32", default_radio());
+  if (!cJSON_GetObjectItemCaseSensitive(cfg, "upload"))
+    cJSON_AddItemToObject(
+        cfg, "upload",
+        cJSON_Parse("{\"batchMaxRecords\":64,\"flushIntervalMs\":250}"));
+  /* SW1 provisioning may have committed a newer network since the last
+   * remote task. Only core owns the current candidate base and credentials. */
   cJSON *state = gw_core_state();
-  const cJSON *network =
-      cJSON_GetObjectItemCaseSensitive(state, "desiredLocalNetwork");
-  if (cJSON_IsObject(network))
-    cJSON_AddItemToObject(cfg, "network", cJSON_Duplicate(network, true));
+  if (!cJSON_IsObject(state)) {
+    cJSON_Delete(state);
+    cJSON_Delete(cfg);
+    return NULL;
+  }
+  cJSON *network = cJSON_DetachItemFromObjectCaseSensitive(state, "desiredLocalNetwork");
+  cJSON_DeleteItemFromObjectCaseSensitive(cfg, "network");
+  if (!cJSON_IsObject(network) || !cJSON_AddItemToObject(cfg, "network", network))
+    cJSON_Delete(network);
   cJSON_Delete(state);
   return cfg;
 }
@@ -717,6 +721,10 @@ static void service_journal(void) {
         cJSON *recovered = NULL;
         if (!candidate) {
           recovered = configuration();
+          if (!recovered) {
+            cJSON_Delete(txn);
+            continue;
+          }
           merge(recovered,
                 cJSON_GetObjectItemCaseSensitive(
                     cJSON_GetObjectItemCaseSensitive(c, "parameters"),
@@ -740,6 +748,8 @@ static void service_journal(void) {
       const cJSON *patch =
           cJSON_GetObjectItemCaseSensitive(params, "configuration");
       cJSON *cfg = configuration(), *details = NULL;
+      if (!cfg)
+        continue;
       merge_configuration(cfg, patch);
       esp_err_t recovered = gw_actions_recover_config(
           patch, cfg, (uint64_t)num(params, "desiredRevision"), &details);

@@ -1,6 +1,6 @@
 # GW32 ESP32-S3 固件
 
-版本：0.3.0；日期：2026-11-19。芯片目标ESP32-S3，ESP-IDF固定v5.5.6，8MiB Flash布局。依据[需求](../../docs/esp32s3-requirements.md)、[开发设计](../../docs/esp32s3-development.md)、[本地/远程配网设计](../../docs/esp32s3-network-provisioning.md)及[本地/远程 OTA 协议](../../docs/esp32s3-ota.md)。本次需求落实与修复见[变更记录](CHANGELOG.md)。
+版本 0.3.1，更新于 2026-12-15。芯片目标ESP32-S3，ESP-IDF固定v5.5.6，8MiB Flash布局。依据[需求](../../docs/esp32s3-requirements.md)、[开发设计](../../docs/esp32s3-development.md)、[本地/远程配网设计](../../docs/esp32s3-network-provisioning.md)及[本地/远程 OTA 协议](../../docs/esp32s3-ota.md)。本次需求落实与修复见[变更记录](CHANGELOG.md)。
 
 本目录提供实际C固件、离线网页、制造/构建工具和测试。源码存在、主机测试通过、ESP目标编译通过、实板通过是不同状态；以[验证记录](VALIDATION.md)为准，不将未连接的硬件写为已验收。
 
@@ -20,11 +20,29 @@
 | gw_capture | 原始批次与水位提交、Flash spool、跨射频定稿、平台逐项ACK和隔离、Peripheral独立inbox |
 | gw_actions | 配置执行、ESP BLE、nRF GATT与发现、动作journal、双组件升级及恢复 |
 
-默认UART来自已有Oct29基线：TX17/RX18/RTS15/CTS16；默认GPIO8只释放为输入，不因普通串口超时自动复位nRF。受控复位须启用GW_NRF_RESET_BOARD_VERIFIED并核实GPIO/脉宽/释放等待；先持久恢复意图并持有维护租约，开漏拉低后释放，HELLO核新boot。开关默认关闭，默认10ms/100ms不是实板验证结论。CH390 SPI及现场配网按钮需在menuconfig中按实际板卡设置；默认未指定GPIO时不启动对应硬件。源码不能替代后续PCB引脚复核。
+通用板默认UART来自已有Oct29基线：TX17/RX18/RTS15/CTS16；默认GPIO8只释放为输入，不因普通串口超时自动复位nRF。受控复位须启用GW_NRF_RESET_BOARD_VERIFIED并核实GPIO/脉宽/释放等待；先持久恢复意图并持有维护租约，开漏拉低后释放，HELLO核新boot。开关默认关闭，默认10ms/100ms不是实板验证结论。CH390 SPI及现场配网按钮需在menuconfig中按实际板卡设置；默认未指定GPIO时不启动对应硬件。源码不能替代后续PCB引脚复核。
 
-**默认配置没有可开启本地热点的入口。** `GW_SETUP_BUTTON_GPIO=-1` 且 `GW_FACTORY_AUTHORIZED_SETUP=n` 时，`app_main` 不调用开窗入口，链接器可能裁除 HTTP、本地 OTA 路由与网页资源；默认镜像构建成功不能作为完整本地功能已链接的证据。量产前须按实际板卡核实设置按钮 GPIO（低电平持续 3 s 开窗），或实现并验证其他现场授权入口；不得猜测 GPIO。
+**未选板型的通用默认配置没有可开启本地热点的入口。** `GW_SETUP_BUTTON_GPIO=-1` 且 `GW_FACTORY_AUTHORIZED_SETUP=n` 时，`app_main` 不调用开窗入口，链接器可能裁除 HTTP、本地 OTA 路由与网页资源；默认镜像构建成功不能作为完整本地功能已链接的证据。量产前须按实际板卡核实设置按钮 GPIO（低电平持续 3 s 开窗），或实现并验证其他现场授权入口；不得猜测 GPIO。
 
 ## 构建
+
+### R4B PoE 首板
+
+按 [88272871 TENT R3 核对表](../../docs/gw32-r4b-poe-review.md)确认制造身份 `GW32I33V2 / R4B`。从仓库根目录执行下列命令。脚本要求固定版本 SDK 和独立构建目录，中文工程路径自动复制到 ASCII 目录。
+
+```powershell
+.\firmware\esp32s3\scripts\Build.ps1 -SdkRoot "$env:LOCALAPPDATA/GW32/idf-v5.5.6" -R4BPoe
+```
+
+其他环境在已激活的 ESP-IDF v5.5.6 中进入 `firmware/esp32s3`，选用全新目录。
+
+```bash
+idf.py -B build-r4b -DIDF_TARGET=esp32s3 -DSDKCONFIG="$PWD/build-r4b/sdkconfig" '-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.gw32-r4b-poe' build
+```
+
+核对 `CONFIG_GW_BOARD_R4B_POE=y`、CH390H、SW1 GPIO21、自动开窗关闭和受控复位关闭。SW1 先稳定松开 100 ms 再长按 3 s，申请 600 s 窗口。此预设与 `-LocalSetupTest` 互斥。仍须配置合法制造身份、加密存储和配网授权。打包需显式传入 `--model GW32I33V2 --hardware R4B`。
+
+### 通用构建
 
 使用已安装的官方ESP-IDF v5.5.6环境，依赖版本由组件manifest和生成的lock约束；不要跟踪master构建发布镜像。
 

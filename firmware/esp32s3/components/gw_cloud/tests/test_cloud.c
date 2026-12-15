@@ -101,7 +101,8 @@ void gw_core_set_probe_handler(gw_network_probe_fn f, void *p) {
   (void)f;
   (void)p;
 }
-cJSON *gw_core_state(void) { return cJSON_CreateObject(); }
+static const char *mock_network_state = "{}";
+cJSON *gw_core_state(void) { return cJSON_Parse(mock_network_state); }
 esp_err_t gw_core_remote_begin(const char *id, const cJSON *n, const char *r,
                                const cJSON *p, uint64_t d, cJSON **o) {
   (void)id;
@@ -311,7 +312,30 @@ static void revision_ack_tests(void) {
   cJSON_Delete(limit);
   cJSON_Delete(d);
 }
+static void test_local_network_precedes_cached_remote_target(void) {
+  config_disk = cJSON_Parse("{\"network\":{\"wifiSta\":{\"credentialRef\":\"retired\"}},"
+                            "\"radios\":{\"nrf54\":{\"beaconFilterV2\":{\"scope\":\"ADV_SCAN_RSP_PAIR\",\"pairWindowMs\":500}}}}");
+  mock_network_state = "{\"desiredLocalNetwork\":{\"wifiSta\":{\"credentialRef\":\"local\"}}}";
+  cJSON *cfg = configuration();
+  cJSON *patch = cJSON_Parse("{\"network\":{\"wifiSta\":{\"enabled\":true}},"
+                             "\"radios\":{\"nrf54\":{\"beaconFilterV2\":{\"scope\":\"REPORT\"}}}}");
+  merge_configuration(cfg, patch);
+  cJSON *wifi = cJSON_GetObjectItem(cJSON_GetObjectItem(cfg, "network"), "wifiSta");
+  assert(!strcmp(str(wifi, "credentialRef"), "local"));
+  assert(cJSON_IsTrue(cJSON_GetObjectItem(wifi, "enabled")));
+  cJSON *radio = cJSON_GetObjectItem(cJSON_GetObjectItem(cfg, "radios"), "nrf54");
+  assert(!cJSON_GetObjectItem(cJSON_GetObjectItem(radio, "beaconFilterV2"), "pairWindowMs"));
+  cJSON_Delete(cfg);
+  cJSON_Delete(patch);
+  mock_network_state = "{}";
+  cfg = configuration();
+  assert(!cJSON_GetObjectItem(cfg, "network"));
+  cJSON_Delete(cfg);
+  cJSON_Delete(config_disk);
+  config_disk = NULL;
+}
 int main(void) {
+  test_local_network_precedes_cached_remote_target();
   assert(gw_cloud_init() == ESP_OK);
   heartbeat();
   strcpy(running_app.version, "0.3.1");

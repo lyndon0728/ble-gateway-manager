@@ -370,6 +370,14 @@ func networkOpen(key []byte, aad string, blob []byte) ([]byte, error) {
 	}
 	return g.Open(nil, blob[:g.NonceSize()], blob[g.NonceSize():], []byte(aad))
 }
+
+// Old devices did not report runtime capabilities. Preserve their credential
+// path, but never create or release a secret past an explicit runtime denial.
+func runtimeWiFiDenied(g map[string]any) bool {
+	_, reported := g["availableCapabilities"]
+	return reported && gw32Model(g) && !gw32Has(g, "NETWORK_WIFI_STA")
+}
+
 func (a *App) createNetworkCredential(w http.ResponseWriter, r *http.Request) {
 	p, id, ok := a.networkAdmin(w, r, "gateway:credentials")
 	if !ok {
@@ -396,6 +404,13 @@ func (a *App) createNetworkCredential(w http.ResponseWriter, r *http.Request) {
 	mac.Write(password)
 	sanitized := map[string]any{"gatewayId": id, "ssid": body["ssid"], "security": body["security"], "secretHMAC": hex.EncodeToString(mac.Sum(nil))}
 	status, v, e := a.DoIdempotent(r.Context(), p.ID, "network.credential.create", r.Header.Get("Idempotency-Key"), sanitized, func(tx *sql.Tx) (int, string, any, error) {
+		g, err := a.gatewayView(r.Context(), tx, id)
+		if err != nil {
+			return 0, "", nil, err
+		}
+		if runtimeWiFiDenied(g) {
+			return 0, "", nil, gw32Require(g, "NETWORK_WIFI_STA")
+		}
 		var count int
 		if e := tx.QueryRowContext(r.Context(), "SELECT count(*) FROM gateway_network_credentials WHERE gateway_id=?", id).Scan(&count); e != nil {
 			return 0, "", nil, e
@@ -454,13 +469,42 @@ func (a *App) pendingNetworkCredentials(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	tx, e := a.Management.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if e != nil {
+		RespondError(w, r, e)
+		return
+	}
+	defer tx.Rollback()
+	g, e := a.gatewayView(r.Context(), tx, id)
+	if e != nil {
+		RespondError(w, r, e)
+		return
+	}
+	if runtimeWiFiDenied(g) {
+		JSON(w, 200, map[string]any{"items": []any{}})
+		return
+	}
+	if gw32R4B(g) {
+		// A gateway may reconnect and poll for credentials before its
+		// first capability report on this boot. Keep secrets pending.
+		var received sql.NullInt64
+		err := tx.QueryRowContext(r.Context(), "SELECT received_at_ms FROM gateway_runtime_capabilities WHERE gateway_id=?", id).Scan(&received)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			RespondError(w, r, err)
+			return
+		}
+		if !r4bReportFresh(received) {
+			JSON(w, 200, map[string]any{"items": []any{}})
+			return
+		}
+	}
 	key, e := a.networkSecretKey()
 	if e != nil {
 		RespondError(w, r, e)
 		return
 	}
 	defer clear(key)
-	rows, e := a.Management.QueryContext(r.Context(), "SELECT credential_ref,credential_version,delivery_id,ssid,security,ciphertext FROM gateway_network_credentials WHERE gateway_id=? AND source='PLATFORM' AND state='PENDING' ORDER BY created_at_ms LIMIT 8", id)
+	rows, e := tx.QueryContext(r.Context(), "SELECT credential_ref,credential_version,delivery_id,ssid,security,ciphertext FROM gateway_network_credentials WHERE gateway_id=? AND source='PLATFORM' AND state='PENDING' ORDER BY created_at_ms LIMIT 8", id)
 	if e != nil {
 		RespondError(w, r, e)
 		return
@@ -593,6 +637,12 @@ func (a *App) prepareNetworkTask(ctx context.Context, tx *sql.Tx, gateway string
 		}
 	}
 	target := gw32Merge(Obj(state, "desiredLocalNetwork"), patch)
+	// newTask operates on a deep copy. Freeze an omitted routing order in
+	// that command, without changing the submitted request or its digest.
+	// A later device report can then never redirect proof to a default NIC.
+	if _, exists := patch["uplinkOrder"]; !exists && token == "" {
+		patch["uplinkOrder"] = target["uplinkOrder"]
+	}
 	wifi := Obj(target, "wifiSta")
 	if wifi["enabled"] == true {
 		var installed, ssid, sec string

@@ -29,6 +29,7 @@ with tempfile.TemporaryDirectory(prefix="gw-host-") as temp:
         return binary
 
     core = components / "gw_core"
+    build_run("r4b-button", [project / "main/tests/test_setup_button.c"])
     build_run("rules", [core / "tests/test_rules.c", core / "gw_rules.c"], [core])
     build_run("time-bounds", [core / "tests/test_time.c", core / "gw_time_bounds.c"], [core])
     build_run("core-state", [core / "tests/test_state.c", core / "gw_rules.c", cjson / "cJSON.c"],

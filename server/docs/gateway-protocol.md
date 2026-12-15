@@ -1,5 +1,11 @@
 # ESP32-S3 与服务器协议
 
+## R4B PoE 适用约定
+
+自 2026-12-15 起，签名身份 `model=GW32I33V2`、`hardwareVersion=R4B` 使用 [R4B 适配规则](../../docs/gw32-r4b-poe-review.md)。复用 `PUT /api/v1/gateway-runtime-capabilities`、网络状态和组件库存。`availableCapabilities` 在首次有效报告之前为空。运行报告最近接收时间距首次下发须小于 90 s，HTTP 与 MQTT 使用同一规则。无对应能力或报告过期时暂缓首次投递和相关 Wi-Fi 凭据领取，保留任务有效期和原结果处理规则。
+
+`NETWORK_ETHERNET` 表示控制器可供使用，断开网线不自动撤销该能力。`activeInterface` 只描述最近的上行。无供电来源字段。网络补丁以设备所报 `desiredLocalNetwork` 为基础，缺省顺序在创建命令时补齐。仅禁用的接口可保留占位。两组件签名清单必须显式包含该硬件版号，`GATEWAY` 为 ESP，`NRF54` 使用 UART DFU。旧板保持既有签名兼容规则。
+
 本文定义 ESP32-S3 与服务器之间的管理、上报与结果确认。现有 1.0 契约由服务端与模拟器使用；1.1 补充 GW32I33V2 的网络、双射频采集、广播和自动连接。板内 ESP32-S3 与 nRF54L15 的 UART 帧和命令见独立协议。客户接收端继续使用本文的客户投递契约。[板内 UART 协议](gateway-uart-protocol.md)
 
 本文以仓库中的 [OpenAPI](../internal/platform/assets/openapi.json)、[消息 Schema](../internal/platform/assets/message-contracts.schema.json) 和服务器业务校验为准。服务器能创建任务，不等于网关已执行；以下职责与交付状态须分别验收。

@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #define portMAX_DELAY (~0u)
+#define CONFIG_GW_BOARD_R4B_POE 1
 #include "../gw_core.c"
 #include "../gw_validate.c"
 
@@ -23,6 +24,10 @@ static bool worker_test;
 static unsigned worker_delays;
 static bool expire_in_probe;
 static esp_netif_t ethernet = {1};
+static bool ethernet_missing_mock;
+static esp_err_t replay_error;
+static unsigned initialized;
+static const char *factory_model = "GW32I33V2", *factory_hardware = "R4B";
 typedef struct {
   bool held;
 } mutex_t;
@@ -60,16 +65,26 @@ int xTaskCreate(void (*f)(void *), const char *name, unsigned stack, void *arg,
 uint64_t gw_core_mono_ms(void) { return now_ms; }
 bool gw_core_time_trusted(void) { return utc_ready; }
 bool gw_core_interface_ready(const char *name) {
-  return !strcmp(name, "ETHERNET");
+  return !ethernet_missing_mock && !strcmp(name, "ETHERNET");
 }
 esp_netif_t *gw_core_uplink_netif(const char *name) {
-  return !strcmp(name, "ETHERNET") ? &ethernet : NULL;
+  return !ethernet_missing_mock && !strcmp(name, "ETHERNET") ? &ethernet : NULL;
 }
-esp_err_t gw_network_init(void) { return ESP_OK; }
+esp_err_t gw_factory_get_string(const char *key, char *out, size_t size) {
+  const char *value = !strcmp(key, "model") ? factory_model : factory_hardware;
+  if (!value)
+    return ESP_ERR_NOT_FOUND;
+  snprintf(out, size, "%s", value);
+  return ESP_OK;
+}
+esp_err_t gw_network_init(void) {
+  initialized++;
+  return ESP_OK;
+}
 esp_err_t gw_network_apply(const cJSON *network) {
   cJSON_Delete(applied);
   applied = cJSON_Duplicate(network, true);
-  return ESP_OK;
+  return network ? replay_error : ESP_OK;
 }
 esp_err_t gw_network_scan(bool active, uint64_t deadline, cJSON **out) {
   (void)active;
@@ -222,7 +237,90 @@ static void save_offline(cJSON *p, char id[65]) {
   assert(commit(true) == ESP_OK);
   assert(gw_network_apply(p) == ESP_OK);
 }
+static void test_r4b_boot(void) {
+  factory_model = "other";
+  assert(gw_core_init() == ESP_ERR_INVALID_STATE && !initialized);
+  factory_model = "GW32I33V2";
+  factory_hardware = NULL;
+  assert(gw_core_init() == ESP_ERR_INVALID_STATE && !initialized);
+  factory_hardware = "R4";
+  assert(gw_core_init() == ESP_ERR_INVALID_STATE && !initialized);
+  factory_hardware = "R4B";
+  fresh();
+  assert(initialized == 1);
+  cJSON *n = profile("192.168.1.30");
+  replace(state, "actualNetwork", n);
+  replace(state, "desiredLocalNetwork", n);
+  gw_json_set_string(state, "verificationState", "PLATFORM_SYNCED");
+  assert(save() == ESP_OK);
+  cJSON *before = cJSON_Duplicate(disk, true);
+  const esp_err_t failures[] = {ESP_FAIL, ESP_ERR_NOT_FOUND};
+  for (size_t i = 0; i < sizeof(failures) / sizeof(*failures); ++i) {
+    replay_error = failures[i];
+    boot_again();
+    assert(gw_core_network_restore_failed() && !applied);
+    cJSON *view = gw_core_state();
+    assert(cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(view, "actualNetwork")));
+    assert(cJSON_Compare(cJSON_GetObjectItemCaseSensitive(view, "desiredLocalNetwork"), n, true));
+    assert(!strcmp(gw_json_string(view, "verificationState"), "UNCONFIGURED"));
+    assert(!strcmp(gw_json_string(view, "activeInterface"), "NONE"));
+    assert(cJSON_Compare(before, disk, true));
+    cJSON_Delete(view);
+  }
+  cJSON_Delete(before);
+  replay_error = ESP_OK;
+  assert(begin(n, false, NULL, NULL, now_ms + 10000, NULL) == ESP_OK);
+  assert(gw_network_apply(n) == ESP_OK && commit(false) == ESP_OK);
+  assert(!gw_core_network_restore_failed());
+  assert(cJSON_Compare(applied, n, true));
+  ethernet_missing_mock = true;
+  boot_again();
+  cJSON *out = gw_core_state();
+  assert(!applied && cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(out, "actualNetwork")));
+  assert(!strcmp(gw_json_string(out, "activeInterface"), "NONE"));
+  assert(cJSON_Compare(cJSON_GetObjectItemCaseSensitive(out, "desiredLocalNetwork"), n, true));
+  assert(begin(n, false, NULL, NULL, now_ms + 10000, NULL) == ESP_ERR_NOT_SUPPORTED);
+  cJSON_Delete(out);
+  cJSON *wifi = cJSON_GetObjectItemCaseSensitive(n, "wifiSta");
+  cJSON_ReplaceItemInObjectCaseSensitive(wifi, "enabled", cJSON_CreateTrue());
+  cJSON_AddStringToObject(wifi, "ssid", "lab");
+  cJSON_AddStringToObject(wifi, "security", "WPA2_PSK");
+  cJSON_AddStringToObject(wifi, "credentialRef", "wifi-1");
+  /* Being enabled alone does not authorize an unlisted fallback. */
+  assert(apply_saved_network(n) == ESP_OK && !applied);
+  cJSON_AddItemToArray(cJSON_GetObjectItemCaseSensitive(n, "uplinkOrder"),
+                       cJSON_CreateString("WIFI_STA"));
+  replace(state, "actualNetwork", n);
+  replace(state, "desiredLocalNetwork", n);
+  assert(save() == ESP_OK);
+  boot_again();
+  out = gw_core_state();
+  const cJSON *order = cJSON_GetObjectItemCaseSensitive(applied, "uplinkOrder");
+  assert(cJSON_GetArraySize(order) == 1 &&
+         !strcmp(cJSON_GetArrayItem(order, 0)->valuestring, "WIFI_STA"));
+  assert(cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(
+      cJSON_GetObjectItemCaseSensitive(applied, "ethernet"), "enabled")));
+  assert(cJSON_Compare(cJSON_GetObjectItemCaseSensitive(out, "actualNetwork"), applied, true));
+  assert(cJSON_Compare(cJSON_GetObjectItemCaseSensitive(out, "desiredLocalNetwork"), n, true));
+  assert(!strcmp(gw_json_string(out, "verificationState"), "LOCAL_ONLY"));
+  cJSON_Delete(out);
+  replay_error = ESP_ERR_NOT_FOUND;
+  boot_again();
+  assert(gw_core_network_restore_failed() && !applied);
+  out = gw_core_state();
+  assert(cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(out, "actualNetwork")));
+  assert(cJSON_Compare(cJSON_GetObjectItemCaseSensitive(out, "desiredLocalNetwork"), n, true));
+  cJSON_Delete(out);
+  replay_error = ESP_OK;
+  ethernet_missing_mock = false;
+  boot_again();
+  assert(!gw_core_network_restore_failed());
+  assert(cJSON_Compare(applied, n, true));
+  cJSON_Delete(n);
+  puts("PASS: R4B factory identity before GPIO, unavailable CH390 and saved Wi-Fi fallback");
+}
 int main(void) {
+  test_r4b_boot();
   char id[65];
   cJSON *a = profile("192.168.1.20"), *b = profile("192.168.1.21");
   fresh();

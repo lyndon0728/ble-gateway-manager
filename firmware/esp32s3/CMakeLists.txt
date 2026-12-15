@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-set(PROJECT_VER "0.3.0")
+set(PROJECT_VER "0.3.1")
 # The application opens its encrypted NVS partitions (including NimBLE bond
 # storage when enabled) with explicit,
 # manufacturing-provisioned keys. Do not link the default provider constructor:

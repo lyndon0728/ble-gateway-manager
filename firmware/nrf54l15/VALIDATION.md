@@ -1,5 +1,9 @@
 # 验证记录
 
+## 2026-12-15 R4B PoE 与 AT2401C
+
+按[审查记录](../../docs/gw32-r4b-poe-review.md)核对 UART、FEM、复位和时钟。使用 Zig 0.14.1 重跑 `scripts/Test-Host.ps1`，协议、过滤、GATT、射频状态机、应用传输、Peripheral 和 DFU 七套均通过。未变更 nRF 应用或 NCS 基线。当前缺少完整 NCS v3.2.1 工具链，未执行目标构建、上板和射频测量。
+
 ## 0.3.0 三方对齐与 Beacon V2
 
 日期：2026-11-19。应用版本：`gw-nrf54l15/0.3.0`；UART文档修订1.2，线上frame version仍为1，V2使用HELLO bit13和命令0x19/0x1A/0x1B。实现映射见[三方交付记录](../../docs/gateway-alignment-implementation.md)。

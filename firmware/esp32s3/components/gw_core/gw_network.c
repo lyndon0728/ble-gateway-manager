@@ -1,9 +1,11 @@
+#include "driver/gpio.h"
 #include "driver/spi_master.h"
 #include "esp_eth.h"
 #include "esp_eth_mac_ch390.h"
 #include "esp_eth_netif_glue.h"
 #include "esp_eth_phy_ch390.h"
 #include "esp_event.h"
+#include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/task.h"
@@ -19,6 +21,8 @@
 
 static esp_netif_t *sta_netif, *ap_netif, *eth_netif;
 static esp_eth_handle_t eth_handle;
+static SemaphoreHandle_t eth_stopped;
+static bool eth_started;
 static bool ap_open, sta_wanted;
 static atomic_bool sta_connected, sta_connecting, eth_connected, sta_has_ip,
     eth_has_ip;
@@ -118,9 +122,12 @@ static void network_event(void *arg, esp_event_base_t base, int32_t id,
   }
   if (base == ETH_EVENT && id == ETHERNET_EVENT_CONNECTED)
     eth_connected = true;
-  if (base == ETH_EVENT && id == ETHERNET_EVENT_DISCONNECTED) {
+  if (base == ETH_EVENT &&
+      (id == ETHERNET_EVENT_DISCONNECTED || id == ETHERNET_EVENT_STOP)) {
     eth_connected = false;
     eth_has_ip = false;
+    if (id == ETHERNET_EVENT_STOP && eth_stopped)
+      xSemaphoreGive(eth_stopped);
   }
   if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP)
     sta_has_ip = true;
@@ -128,6 +135,8 @@ static void network_event(void *arg, esp_event_base_t base, int32_t id,
     eth_has_ip = true;
   if (base == IP_EVENT && id == IP_EVENT_STA_LOST_IP)
     sta_has_ip = false;
+  if (base == IP_EVENT && id == IP_EVENT_ETH_LOST_IP)
+    eth_has_ip = false;
   if (base == IP_EVENT &&
       (id == IP_EVENT_STA_GOT_IP || id == IP_EVENT_ETH_GOT_IP))
     ap_subnet(NULL);
@@ -185,6 +194,111 @@ static esp_err_t set_ipv4(esp_netif_t *netif, const cJSON *ip) {
   return err;
 }
 
+#if CONFIG_GW_ETH_ENABLED
+static esp_err_t ethernet_init(void) {
+  esp_err_t e;
+  esp_eth_handle_t handle = NULL;
+  esp_netif_t *netif = NULL;
+  esp_eth_netif_glue_handle_t glue = NULL;
+  if (CONFIG_GW_ETH_MOSI < 0 || CONFIG_GW_ETH_MISO < 0 ||
+      CONFIG_GW_ETH_SCLK < 0 || CONFIG_GW_ETH_CS < 0)
+    return ESP_ERR_INVALID_STATE;
+  if (CONFIG_GW_ETH_INT >= 0) {
+    /* CH390 0.4.1 registers a per-pin handler during MAC init. */
+    e = gpio_install_isr_service(0);
+    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE)
+      return e;
+  }
+  spi_bus_config_t bus = {.mosi_io_num = CONFIG_GW_ETH_MOSI,
+                          .miso_io_num = CONFIG_GW_ETH_MISO,
+                          .sclk_io_num = CONFIG_GW_ETH_SCLK,
+                          .quadwp_io_num = -1,
+                          .quadhd_io_num = -1};
+  e = spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO);
+  if (e != ESP_OK)
+    return e;
+  spi_device_interface_config_t dev = {.mode = 0,
+                                       .clock_speed_hz = 20000000,
+                                       .queue_size = 16,
+                                       .spics_io_num = CONFIG_GW_ETH_CS};
+  eth_ch390_config_t chip = ETH_CH390_DEFAULT_CONFIG(SPI2_HOST, &dev);
+  chip.int_gpio_num = CONFIG_GW_ETH_INT;
+  if (CONFIG_GW_ETH_INT < 0)
+    chip.poll_period_ms = 20;
+  eth_mac_config_t mac_cfg = ETH_MAC_DEFAULT_CONFIG();
+  mac_cfg.rx_task_stack_size = 4096;
+  eth_phy_config_t phy_cfg = ETH_PHY_DEFAULT_CONFIG();
+  phy_cfg.reset_gpio_num = CONFIG_GW_ETH_RESET;
+  esp_eth_mac_t *mac = esp_eth_mac_new_ch390(&chip, &mac_cfg);
+  esp_eth_phy_t *phy = esp_eth_phy_new_ch390(&phy_cfg);
+  if (!mac || !phy) {
+    e = ESP_ERR_NO_MEM;
+    goto fail;
+  }
+  esp_eth_config_t eth_cfg = ETH_DEFAULT_CONFIG(mac, phy);
+  e = esp_eth_driver_install(&eth_cfg, &handle);
+  if (e != ESP_OK) {
+    /* A PHY error may occur after MAC init installed its ISR. */
+    if (CONFIG_GW_ETH_INT >= 0) {
+      gpio_isr_handler_remove(CONFIG_GW_ETH_INT);
+      gpio_reset_pin(CONFIG_GW_ETH_INT);
+    }
+    goto fail;
+  }
+  esp_netif_config_t eth_ip = ESP_NETIF_DEFAULT_ETH();
+  netif = esp_netif_new(&eth_ip);
+  glue = esp_eth_new_netif_glue(handle);
+  eth_stopped = xSemaphoreCreateBinary();
+  if (!netif || !glue || !eth_stopped) {
+    e = ESP_ERR_NO_MEM;
+    goto fail;
+  }
+  e = esp_netif_attach(netif, glue);
+  if (e != ESP_OK)
+    goto fail;
+  /* Register after the glue so STOP acknowledges removal of the old IP. */
+  e = esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID, network_event,
+                                 NULL);
+  if (e != ESP_OK)
+    goto fail;
+  eth_handle = handle;
+  eth_netif = netif;
+  return ESP_OK;
+fail:
+  if (eth_stopped) {
+    vSemaphoreDelete(eth_stopped);
+    eth_stopped = NULL;
+  }
+  if (glue)
+    esp_eth_del_netif_glue(glue);
+  if (netif)
+    esp_netif_destroy(netif);
+  if (handle && esp_eth_driver_uninstall(handle) != ESP_OK)
+    return e; /* The driver still owns the MAC and PHY. */
+  if (phy)
+    phy->del(phy);
+  if (mac)
+    mac->del(mac);
+  spi_bus_free(SPI2_HOST);
+  return e;
+}
+#endif
+
+static esp_err_t ethernet_stop(void) {
+  if (!eth_started)
+    return ESP_OK;
+  eth_connected = false;
+  eth_has_ip = false;
+  xSemaphoreTake(eth_stopped, 0);
+  esp_err_t e = esp_eth_stop(eth_handle);
+  if (e != ESP_OK)
+    return e;
+  eth_started = false;
+  return xSemaphoreTake(eth_stopped, pdMS_TO_TICKS(2000)) == pdTRUE
+             ? ESP_OK
+             : ESP_ERR_TIMEOUT;
+}
+
 esp_err_t gw_network_init(void) {
   esp_err_t e = esp_netif_init();
   if (e != ESP_OK)
@@ -222,48 +336,10 @@ esp_err_t gw_network_init(void) {
   if (e != ESP_OK)
     return e;
 #if CONFIG_GW_ETH_ENABLED
-  if (CONFIG_GW_ETH_MOSI < 0 || CONFIG_GW_ETH_MISO < 0 ||
-      CONFIG_GW_ETH_SCLK < 0 || CONFIG_GW_ETH_CS < 0)
-    return ESP_ERR_INVALID_STATE;
-  spi_bus_config_t bus = {.mosi_io_num = CONFIG_GW_ETH_MOSI,
-                          .miso_io_num = CONFIG_GW_ETH_MISO,
-                          .sclk_io_num = CONFIG_GW_ETH_SCLK,
-                          .quadwp_io_num = -1,
-                          .quadhd_io_num = -1};
-  e = spi_bus_initialize(SPI2_HOST, &bus, SPI_DMA_CH_AUTO);
+  e = ethernet_init();
   if (e != ESP_OK)
-    return e;
-  spi_device_interface_config_t dev = {.mode = 0,
-                                       .clock_speed_hz = 20000000,
-                                       .queue_size = 16,
-                                       .spics_io_num = CONFIG_GW_ETH_CS};
-  eth_ch390_config_t chip = ETH_CH390_DEFAULT_CONFIG(SPI2_HOST, &dev);
-  chip.int_gpio_num = CONFIG_GW_ETH_INT;
-  if (CONFIG_GW_ETH_INT < 0)
-    chip.poll_period_ms = 20;
-  eth_mac_config_t mac_cfg = ETH_MAC_DEFAULT_CONFIG();
-  mac_cfg.rx_task_stack_size = 4096;
-  eth_phy_config_t phy_cfg = ETH_PHY_DEFAULT_CONFIG();
-  phy_cfg.reset_gpio_num = CONFIG_GW_ETH_RESET;
-  esp_eth_mac_t *mac = esp_eth_mac_new_ch390(&chip, &mac_cfg);
-  esp_eth_phy_t *phy = esp_eth_phy_new_ch390(&phy_cfg);
-  if (!mac || !phy)
-    return ESP_ERR_NO_MEM;
-  esp_eth_config_t eth_cfg = ETH_DEFAULT_CONFIG(mac, phy);
-  e = esp_eth_driver_install(&eth_cfg, &eth_handle);
-  if (e != ESP_OK)
-    return e;
-  esp_netif_config_t eth_ip = ESP_NETIF_DEFAULT_ETH();
-  eth_netif = esp_netif_new(&eth_ip);
-  if (!eth_netif)
-    return ESP_ERR_NO_MEM;
-  e = esp_netif_attach(eth_netif, esp_eth_new_netif_glue(eth_handle));
-  if (e != ESP_OK)
-    return e;
-  e = esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID, network_event,
-                                 NULL);
-  if (e != ESP_OK)
-    return e;
+    ESP_LOGE("gw_network", "CH390 unavailable (%s), Ethernet disabled for this boot",
+             esp_err_to_name(e));
 #endif
   /* Only GW-TIME-1 may set the system clock. Keep ntp_server factory metadata
    * for compatibility, but never let an unauthenticated SNTP packet move it. */
@@ -280,11 +356,7 @@ esp_err_t gw_network_apply(const cJSON *network) {
     uplink_count = 0;
     esp_wifi_disconnect();
     xSemaphoreGive(wifi_lock);
-    if (eth_handle) {
-      eth_has_ip = false;
-      esp_eth_stop(eth_handle);
-    }
-    return ESP_OK;
+    return ethernet_stop();
   }
   xSemaphoreTake(wifi_lock, portMAX_DELAY);
   esp_err_t subnet = ap_subnet(network);
@@ -293,6 +365,9 @@ esp_err_t gw_network_apply(const cJSON *network) {
     return subnet;
   const cJSON *wifi = cJSON_GetObjectItemCaseSensitive(network, "wifiSta"),
               *eth = cJSON_GetObjectItemCaseSensitive(network, "ethernet");
+  bool wired = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(eth, "enabled"));
+  if (wired && !eth_netif)
+    return ESP_ERR_NOT_SUPPORTED;
   bool enable = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(wifi, "enabled"));
   wifi_config_t cfg = {0};
   if (enable) {
@@ -331,13 +406,17 @@ esp_err_t gw_network_apply(const cJSON *network) {
   }
   xSemaphoreGive(wifi_lock);
   if (eth_netif) {
-    eth_has_ip = false;
-    esp_eth_stop(eth_handle);
-    if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(eth, "enabled")) &&
-        err == ESP_OK) {
+    esp_err_t stopped = ethernet_stop();
+    if (err == ESP_OK)
+      err = stopped;
+    if (wired && err == ESP_OK) {
       err = set_ipv4(eth_netif, cJSON_GetObjectItemCaseSensitive(eth, "ipv4"));
-      if (err == ESP_OK)
+      if (err == ESP_OK) {
         err = esp_eth_start(eth_handle);
+        eth_started = err == ESP_OK;
+        if (err != ESP_OK)
+          (void)esp_eth_stop(eth_handle);
+      }
     }
   }
   const cJSON *first = cJSON_GetArrayItem(

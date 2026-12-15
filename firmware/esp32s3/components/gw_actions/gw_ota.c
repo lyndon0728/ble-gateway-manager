@@ -7,6 +7,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "gw_actions_internal.h"
+#include "gw_board.h"
 #include "gw_capture.h"
 #include "gw_http.h"
 #include "gw_nrf.h"
@@ -245,7 +246,7 @@ static esp_err_t verify_manifest(const cJSON *command, const cJSON *response, cJ
         strlen(gw_action_string(m, "version")) > 64 ||
         strcmp(gw_action_string(m, "version"), gw_action_string(p, "expectedFirmwareVersion")) ||
         !member(m, "compatibleModels", model, true) ||
-        !member(m, "hardwareVersions", hardware, false) ||
+        !member(m, "hardwareVersions", hardware, gw_board_is_r4b_poe(model, hardware)) ||
         !member(m, "fromFirmwareVersions", current, false) ||
         (!strcmp(component, "NRF54") &&
          strcmp(gw_action_string(m, "imageFormat"), "MCUBOOT_SIGNED_BIN"))) {

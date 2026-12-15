@@ -230,6 +230,33 @@ func (a *App) uploadArtifact(w http.ResponseWriter, r *http.Request) {
 	JSON(w, status, v)
 }
 
+func gw32R4B(g map[string]any) bool {
+	return isR4BIdentity(Str(g, "model"), Str(g, "hardwareVersion"))
+}
+
+func isR4BIdentity(model, hardware string) bool {
+	return model == "GW32I33V2" && hardware == "R4B"
+}
+
+// Use the same target check for scheduling, resolving measured images and
+// accepting inventory. A pre-R4B image may only list the shared model name.
+func firmwareTargetMatches(m, g map[string]any) bool {
+	allowed := func(key, value string, required bool) bool {
+		values := List(m, key)
+		if len(values) == 0 {
+			return !required
+		}
+		for _, candidate := range values {
+			if candidate == value {
+				return true
+			}
+		}
+		return false
+	}
+	return allowed("compatibleModels", Str(g, "model"), true) &&
+		allowed("hardwareVersions", Str(g, "hardwareVersion"), gw32R4B(g))
+}
+
 func (a *App) checkFirmware(ctx context.Context, q ctlQuery, id string, g map[string]any, expected string) error {
 	return a.checkFirmwareComponent(ctx, q, id, g, expected, "GATEWAY")
 }
@@ -254,23 +281,18 @@ func (a *App) checkFirmwareComponent(ctx context.Context, q ctlQuery, id string,
 	if component == "NRF54" && Str(c, "imageFormat") != "MCUBOOT_SIGNED_BIN" {
 		return Problem(422, "FIRMWARE_IMAGE_FORMAT_MISMATCH", "NRF54 requires a signed MCUboot application image")
 	}
-	checks := map[string]string{"compatibleModels": Str(g, "model"), "hardwareVersions": Str(g, "hardwareVersion")}
-	if component == "GATEWAY" {
-		checks["fromFirmwareVersions"] = Str(g, "firmwareVersion")
+	if !firmwareTargetMatches(c, g) {
+		return Problem(422, "FIRMWARE_INCOMPATIBLE", "firmware model or hardware version mismatch")
 	}
-	for k, v := range checks {
-		list := List(c, k)
-		if len(list) == 0 && k != "compatibleModels" {
-			continue
-		}
+	if component == "GATEWAY" && len(List(c, "fromFirmwareVersions")) > 0 {
 		match := false
-		for _, x := range list {
-			if x == v {
+		for _, x := range List(c, "fromFirmwareVersions") {
+			if x == Str(g, "firmwareVersion") {
 				match = true
 			}
 		}
 		if !match {
-			return Problem(422, "FIRMWARE_INCOMPATIBLE", "firmware compatibility mismatch: "+k)
+			return Problem(422, "FIRMWARE_INCOMPATIBLE", "firmware compatibility mismatch: fromFirmwareVersions")
 		}
 	}
 	if component == "NRF54" && len(List(c, "fromFirmwareVersions")) > 0 {

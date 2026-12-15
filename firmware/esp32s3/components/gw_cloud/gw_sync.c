@@ -629,8 +629,10 @@ static void capabilities(const char *ns, const char *gw, const char *esp_boot) {
     if (!gw_authority_has(cap))
       continue;
     bool built = true;
-#if !CONFIG_GW_ETH_ENABLED
     if (!strcmp(cap, "NETWORK_ETHERNET"))
+#if CONFIG_GW_ETH_ENABLED
+      built = gw_core_uplink_netif("ETHERNET") != NULL;
+#else
       built = false;
 #endif
     if (built)

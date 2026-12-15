@@ -1,5 +1,9 @@
 # ESP32-S3 固件变更记录
 
+## 0.3.1 — 2026-12-15
+
+新增 [GW32 R4B PoE](../../docs/gw32-r4b-poe-review.md) 板型与独立构建入口。修复网口中断和网络回放、长按重复开窗、UART 引脚硬编码、能力误报、旧网络快照和 Beacon V2 配对字段残留。R4B 严格核对制造身份与两组件签名清单。SW1、控制器或配置回放故障阻止试运行确认。协议帧版本沿用原值。
+
 ## 0.3.0 — 2026-11-19
 
 按三方合同落实C02～C09/C11及Beacon V2，保留既有需求编号/功能，SDK仍为ESP-IDF v5.5.6。源码、主机测试、目标构建和实板放行分开记录；证据见[VALIDATION](VALIDATION.md)及[实施记录](../../docs/gateway-alignment-implementation.md)。

@@ -3,10 +3,14 @@
 #include "esp_random.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "gw_board.h"
 #include "gw_internal.h"
 #include "gw_rules.h"
 #include "mbedtls/md.h"
 #include "nvs.h"
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +27,7 @@ static bool work_requested, core_fault;
 static bool background_probe;
 static uint64_t next_background_probe;
 static atomic_bool cancel_requested;
+static atomic_bool network_restore_failed;
 static const char *current_request_id;
 static uint8_t request_key[32];
 
@@ -276,6 +281,50 @@ cJSON *gw_core_credential_metadata(void) {
   return local;
 }
 
+/* Project an already committed configuration onto available hardware. Never
+ * persist this view or use it to approve a new candidate. A lost Ethernet
+ * controller cannot implicitly authorize Wi-Fi outside the saved order. */
+static bool ethernet_missing(const cJSON *network) {
+  const cJSON *eth = cJSON_GetObjectItemCaseSensitive(network, "ethernet");
+  return cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(eth, "enabled")) &&
+         !gw_core_uplink_netif("ETHERNET");
+}
+static bool keep_available_uplinks(cJSON *network) {
+  cJSON *order = cJSON_GetObjectItemCaseSensitive(network, "uplinkOrder");
+  cJSON *eth = cJSON_GetObjectItemCaseSensitive(network, "ethernet");
+  const cJSON *wifi = cJSON_GetObjectItemCaseSensitive(network, "wifiSta");
+  if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(wifi, "enabled")))
+    return false;
+  for (int i = cJSON_GetArraySize(order) - 1; i >= 0; --i) {
+    const cJSON *name = cJSON_GetArrayItem(order, i);
+    if (!cJSON_IsString(name) || strcmp(name->valuestring, "WIFI_STA"))
+      cJSON_DeleteItemFromArray(order, i);
+  }
+  if (cJSON_GetArraySize(order) != 1)
+    return false;
+  cJSON_SetBoolValue(cJSON_GetObjectItemCaseSensitive(eth, "enabled"), false);
+  return true;
+}
+static esp_err_t apply_available_network(const cJSON *network) {
+  if (!ethernet_missing(network))
+    return gw_network_apply(network);
+  cJSON *copy = cJSON_Duplicate(network, true);
+  if (!copy)
+    return ESP_ERR_NO_MEM;
+  esp_err_t e = gw_network_apply(keep_available_uplinks(copy) ? copy : NULL);
+  cJSON_Delete(copy);
+  return e;
+}
+bool gw_core_network_restore_failed(void) { return network_restore_failed; }
+static esp_err_t apply_saved_network(const cJSON *network) {
+  esp_err_t e = apply_available_network(network);
+#if CONFIG_GW_BOARD_R4B_POE
+  network_restore_failed = e != ESP_OK;
+  if (e != ESP_OK)
+    (void)gw_network_apply(NULL); /* Discard any partially applied routes. */
+#endif
+  return e;
+}
 static cJSON *public_state(void) {
   cJSON *out = cJSON_CreateObject();
   if (!out)
@@ -290,10 +339,20 @@ static cJSON *public_state(void) {
                         "appliedTaskId"};
   for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
     replace(out, keys[i], cJSON_GetObjectItemCaseSensitive(state, keys[i]));
+  cJSON *actual = cJSON_GetObjectItemCaseSensitive(out, "actualNetwork");
+  if (network_restore_failed) {
+    replace(out, "actualNetwork", NULL);
+    actual = NULL;
+    gw_json_set_string(out, "verificationState", "UNCONFIGURED");
+  } else if (ethernet_missing(actual)) {
+    if (!keep_available_uplinks(actual)) {
+      replace(out, "actualNetwork", NULL);
+      actual = NULL;
+    }
+    gw_json_set_string(out, "verificationState", actual ? "LOCAL_ONLY" : "UNCONFIGURED");
+  }
   const char *iface = "NONE";
-  const cJSON *actual =
-                  cJSON_GetObjectItemCaseSensitive(state, "actualNetwork"),
-              *order = cJSON_GetObjectItemCaseSensitive(actual, "uplinkOrder");
+  const cJSON *order = cJSON_GetObjectItemCaseSensitive(actual, "uplinkOrder");
   for (const cJSON *u = order ? order->child : NULL; u; u = u->next)
     if (cJSON_IsString(u) && gw_core_interface_ready(u->valuestring)) {
       iface = u->valuestring;
@@ -453,7 +512,10 @@ static esp_err_t commit(bool local_only) {
   }
   gw_json_set_string(t, "state", "COMMITTED");
   gw_json_set_string(t, "code", local_only ? "LOCAL_ONLY" : "OK");
-  return save();
+  esp_err_t saved = save();
+  if (saved == ESP_OK && !local_only)
+    network_restore_failed = false; /* Candidate was applied and probed. */
+  return saved;
 }
 static void finish_failed(const char *reason) {
   cJSON *t = transaction();
@@ -467,7 +529,7 @@ static void finish_failed(const char *reason) {
 static void local_background(void) {
   xSemaphoreTake(core_lock, portMAX_DELAY);
   const char *verification = gw_json_string(state, "verificationState");
-  if (core_fault || network_busy() || *maintenance || !verification ||
+  if (core_fault || network_restore_failed || network_busy() || *maintenance || !verification ||
       strcmp(verification, "LOCAL_ONLY")) {
     xSemaphoreGive(core_lock);
     return;
@@ -487,7 +549,7 @@ static void local_background(void) {
     esp_err_t e = save();
     xSemaphoreGive(core_lock);
     if (e == ESP_OK && fallback)
-      gw_network_apply(fallback);
+      apply_saved_network(fallback);
     cJSON_Delete(fallback);
     return;
   }
@@ -662,7 +724,7 @@ static void worker(void *unused) {
         cJSON_GetObjectItemCaseSensitive(state, "actualNetwork"), true);
     xSemaphoreGive(core_lock);
     if (err != ESP_OK || cancel_requested)
-      gw_network_apply(cJSON_IsObject(actual) ? actual : NULL);
+      apply_saved_network(cJSON_IsObject(actual) ? actual : NULL);
     cJSON_Delete(actual);
     cJSON_Delete(job);
   }
@@ -677,6 +739,13 @@ esp_err_t gw_core_init(void) {
   esp_err_t e = gw_store_init();
   if (e != ESP_OK)
     return e;
+#if CONFIG_GW_BOARD_R4B_POE
+  char model[129], hardware[65];
+  if (gw_factory_get_string("model", model, sizeof(model)) != ESP_OK ||
+      gw_factory_get_string("hardware", hardware, sizeof(hardware)) != ESP_OK ||
+      !gw_board_is_r4b_poe(model, hardware))
+    return ESP_ERR_INVALID_STATE;
+#endif
   core_lock = xSemaphoreCreateMutex();
   credential_lock = xSemaphoreCreateMutex();
   if (!core_lock || !credential_lock)
@@ -742,9 +811,12 @@ esp_err_t gw_core_init(void) {
   }
   const cJSON *actual =
       cJSON_GetObjectItemCaseSensitive(state, "actualNetwork");
+  network_restore_failed = false;
   if (cJSON_IsObject(actual)) {
-    e = gw_network_apply(actual);
-    if (e != ESP_OK)
+    e = apply_saved_network(actual);
+    /* Only R4B exposes the physical SW1 recovery path on replay failure.
+     * Storage initialization, board identity and journal errors stay fatal. */
+    if (e != ESP_OK && !network_restore_failed)
       return e;
   }
   return xTaskCreate(worker, "gw_net_owner", 12288, NULL, 5, NULL) == pdPASS
@@ -1178,7 +1250,9 @@ esp_err_t gw_core_dispatch(const cJSON *req, cJSON **out) {
         if (err == ESP_OK) {
           err = gw_network_apply(
               cJSON_GetObjectItemCaseSensitive(state, "actualNetwork"));
-          if (err != ESP_OK) {
+          if (err == ESP_OK) {
+            network_restore_failed = false;
+          } else {
             /* The saved offline target remains intentional, but a
              * driver rejection is not evidence it became actual. */
             replace(state, "actualNetwork",
@@ -1190,7 +1264,7 @@ esp_err_t gw_core_dispatch(const cJSON *req, cJSON **out) {
             esp_err_t stored = save();
             const cJSON *prior =
                 cJSON_GetObjectItemCaseSensitive(state, "actualNetwork");
-            (void)gw_network_apply(cJSON_IsObject(prior) ? prior : NULL);
+            (void)apply_saved_network(cJSON_IsObject(prior) ? prior : NULL);
             if (stored != ESP_OK)
               err = stored;
           }

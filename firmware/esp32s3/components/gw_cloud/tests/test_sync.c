@@ -28,7 +28,10 @@ uint64_t gw_core_mono_ms(void){return mono;}
 uint64_t gw_core_time_deadline(uint64_t expiry){return expiry;}
 esp_err_t gw_core_maintenance_acquire(const char *owner){assert(!strcmp(owner,"component-inventory"));locks++;return ESP_OK;}
 void gw_core_maintenance_release(const char *owner){assert(!strcmp(owner,"component-inventory"));releases++;}
-esp_netif_t *gw_core_uplink_netif(const char *name){(void)name;return (esp_netif_t *)1;}
+static bool eth_installed = true;
+esp_netif_t *gw_core_uplink_netif(const char *name){
+ return !strcmp(name,"ETHERNET") && !eth_installed ? NULL : (esp_netif_t *)1;
+}
 esp_err_t gw_credential_password(const char *ref,const char *ssid,const char *security,char password[65]){(void)ref;(void)ssid;(void)security;snprintf(password,65,"test-password");return ESP_OK;}
 bool gw_authority_has(const char *cap){(void)cap;return authority_enabled;}
 bool gw_authority_board_verified(const char *cap){(void)cap;return true;}
@@ -80,6 +83,17 @@ static void test_candidate_order_and_recovery(void){
  cJSON_Delete(command);cJSON_Delete(http_snapshot);http_snapshot=NULL;cJSON_Delete(http_history);http_history=NULL;
 }
 static void test_inventory_and_capabilities(void){
+ for (int present = 0; present <= 1; present++) {
+   eth_installed = present != 0;
+   capabilities("ns_test","gw_test","11111111111111111111111111111111");
+   bool ethernet = false, wifi = false;
+   const cJSON *v;
+   cJSON_ArrayForEach(v, cJSON_GetObjectItemCaseSensitive(last_caps,"espImplemented")) {
+     ethernet |= !strcmp(v->valuestring, "NETWORK_ETHERNET");
+     wifi |= !strcmp(v->valuestring, "NETWORK_WIFI_STA");
+   }
+   assert(ethernet == eth_installed && wifi);
+ }
  cJSON *p=proof("GATEWAY");uint8_t boot[16];char version[64];assert(actual_image("GATEWAY",p,5000,boot,version));set_string(p,"sha256","aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");assert(!actual_image("GATEWAY",p,5000,boot,version));cJSON_Delete(p);
  p=proof("GATEWAY");assert(gw_store_put_json("ota/proof/GATEWAY",p)==ESP_OK);cJSON_Delete(p);inventory("GATEWAY","ns_test","gw_test","11111111111111111111111111111111");assert(!strcmp(s(last_report,"evidenceLevel"),"CONFIRMED_ARTIFACT"));assert(cJSON_HasObjectItem(database,"cloud/component/GATEWAY"));
  cJSON_DeleteItemFromObjectCaseSensitive(database,"cloud/component/GATEWAY");receipt_wrong=true;inventory("GATEWAY","ns_test","gw_test","11111111111111111111111111111111");assert(!cJSON_HasObjectItem(database,"cloud/component/GATEWAY"));receipt_wrong=false;

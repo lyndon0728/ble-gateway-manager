@@ -4,9 +4,11 @@
 
 2026-11-19 三方统一采用 **[GW32-E2E-1.1](../../docs/gateway-end-to-end-standard.md)**；对应 [nRF 需求](../../docs/nrf54l15-requirements.md) / [开发文档](../../docs/nrf54l15-development.md) 与 [ESP 开发文档](../../docs/esp32s3-development.md)。本次保留现有帧版本、opcode、状态码及其二进制布局，Beacon V2 能力位13、0x19～0x1B已由ESP/nRF `0.3.0`实现；实际声明仍受板级与制造授权门控。广播状态核对、受控恢复和Peripheral业务源码已同步，完整交付边界见[实现记录](../../docs/gateway-alignment-implementation.md)。
 
-**状态：既有接口及Beacon V2章节均有nRF/ESP 0.3.0源码实现。** 本文按 [nRF54L15 源码](../../firmware/nrf54l15/src) 核对；主机测试不能替代 NCS 目标编译、烧录和实板验证，目前尚未完成后三项。适用硬件为 2026 年 10 月 29 日 GW32I33V2 优化版，U1 为 ESP32-S3-WROOM-1-N8R8，U9 为 nRF54L15-QFAA-R；其他原理图版本必须先核对网表。本协议覆盖 ESP 主机控制 nRF 的扫描、Beacon 过滤、GATT Central、对外广播、Peripheral 数据通道及 UART DFU。协议 1.1 保留线上帧版本 `01`，以 HELLO 能力位启用新增操作。ESP 的持久化、去重、联网和升级任务编排是对接方必须实现的责任，本文不表示已有生产级 ESP 固件。[固件构建与验证边界](../../firmware/nrf54l15/README.md) · [原理图 PDF（本地资料）](D:/chat/GW32_AT2401C_Optimized_20261029/GW32_Optimized_Final.pdf) · [最终网表（本地资料）](D:/chat/GW32_AT2401C_Optimized_20261029/evidence/final_v6.net) · [ESP 与服务器协议](gateway-protocol.md)
+**状态：既有接口及Beacon V2章节均有nRF/ESP 0.3.0源码实现。** 本文按 [nRF54L15 源码](../../firmware/nrf54l15/src) 核对；主机测试不能替代 NCS 目标编译、烧录和实板验证，目前尚未完成后三项。原始硬件基线为 2026 年 10 月 29 日 GW32I33V2 优化版，U1 为 ESP32-S3-WROOM-1-N8R8，U9 为 nRF54L15-QFAA-R；其他原理图版本必须先核对网表。本协议覆盖 ESP 主机控制 nRF 的扫描、Beacon 过滤、GATT Central、对外广播、Peripheral 数据通道及 UART DFU。协议 1.1 保留线上帧版本 `01`，以 HELLO 能力位启用新增操作。ESP 的持久化、去重、联网和升级任务编排是对接方必须实现的责任，本文不表示已有生产级 ESP 固件。[固件构建与验证边界](../../firmware/nrf54l15/README.md) · [原理图 PDF（本地资料）](D:/chat/GW32_AT2401C_Optimized_20261029/GW32_Optimized_Final.pdf) · [最终网表（本地资料）](D:/chat/GW32_AT2401C_Optimized_20261029/evidence/final_v6.net) · [ESP 与服务器协议](gateway-protocol.md)
 
 ## 串口参数
+
+2026-12-15 已按 [GW32 R4B 88272871](../../docs/gw32-r4b-poe-review.md)复核。ESP 0.3.1 与 nRF 0.3.0 继续使用相同波特率、四线流控、帧格式和命令。R4B 的恢复线按下表区分，现场不得沿用旧夹具针号。
 
 | 参数 | 固定约定 |
 | --- | --- |
@@ -15,7 +17,7 @@
 | 流控 | 两端开启硬件 RTS/CTS，CTS 低允许发送 |
 | ESP 外设 | `UART_NUM_1`，TX GPIO17、RX GPIO18、RTS GPIO15、CTS GPIO16 |
 | nRF 外设 | `UARTE20`，TX P1.04、RX P1.05、RTS P1.06、CTS P1.07 |
-| 恢复引脚 | ESP GPIO8 经 R9 接 nRF `nRESET`。正常通信时 GPIO8 保持高阻，该线也接 H2-4 |
+| 恢复引脚 | R4B 的 GPIO8 经 U21 开漏缓冲和 R9 接 U9-30 `nRESET` 与 H2-5，H2-4 为 SWDIO。旧 Oct29 资料的 H2-4 仅适用旧板。正常通信时 GPIO8 保持输入释放 |
 
 ESP 通过 GPIO matrix 分配串口引脚。nRF 链路启用期间使用 HFXO，按 UARTE20 的外设时钟配置 1 Mbaud；异步 EasyDMA 接收使用 3 个 256 字节缓冲轮换，后接 8192 字节软件环形缓冲。该链路独占两端所选串口，控制台和启动日志走独立接口。1 Mbaud 在 8N1 下的理论线速为每方向 100,000 B/s。驱动缓冲、流控阈值和实板误码在联调中验证。[Nordic UARTE](https://docs.nordicsemi.com/r/bundle/ps_nrf54l15/page/uarte.html) · [Nordic UARTE 电气规格](https://docs.nordicsemi.com/r/bundle/ps_nrf54l15/page/_tmp/nrf54l15/autodita/uarte/parameters.elec_spec.html) · [Nordic P1 引脚分配](https://docs.nordicsemi.com/r/bundle/ps_nrf54l15/page/chapters/pin.html-dedicated_pins?contentId=ckWYM65jMv4DBKTI__JinQ) · [ESP-IDF UART](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/uart.html)
 

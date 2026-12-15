@@ -5,22 +5,41 @@
 #include "freertos/task.h"
 #include "gw_actions.h"
 #include "gw_authority.h"
+#include "gw_board_config.h"
 #include "gw_capture.h"
 #include "gw_cloud.h"
 #include "gw_core.h"
 #include "gw_nrf.h"
 #include "gw_provision.h"
+#include "gw_setup_button.h"
 #include "sdkconfig.h"
 
 static const char *TAG = "gw_boot";
 
-static void rollback_unconfirmed_image(void) {
+static bool rollback_unconfirmed_image(void) {
   esp_ota_img_states_t image_state;
   if (esp_ota_get_state_partition(esp_ota_get_running_partition(),
                                   &image_state) == ESP_OK &&
-      image_state == ESP_OTA_IMG_PENDING_VERIFY)
+      image_state == ESP_OTA_IMG_PENDING_VERIFY) {
     (void)esp_ota_mark_app_invalid_rollback_and_reboot();
+    return true; /* If rollback failed, do not let a task confirm this trial. */
+  }
+  return false;
 }
+
+#if CONFIG_GW_SETUP_BUTTON_GPIO >= 0
+static bool setup_button_init(void) {
+  gpio_config_t button = {.pin_bit_mask = 1ULL << CONFIG_GW_SETUP_BUTTON_GPIO,
+                          .mode = GPIO_MODE_INPUT,
+                          .pull_up_en = GPIO_PULLUP_ENABLE,
+                          .pull_down_en = GPIO_PULLDOWN_DISABLE,
+                          .intr_type = GPIO_INTR_DISABLE};
+  if (gpio_config(&button) == ESP_OK)
+    return true;
+  ESP_LOGE(TAG, "Configured setup input unavailable");
+  return false;
+}
+#endif
 
 void app_main(void) {
   esp_err_t err = gw_core_init();
@@ -32,6 +51,22 @@ void app_main(void) {
     return;
   }
   bool boot_healthy = true;
+#if CONFIG_GW_BOARD_R4B_POE
+  /* Check before starting either local or remote OTA recovery. */
+  bool button_ready = setup_button_init();
+  if (!button_ready)
+    boot_healthy = false;
+  if (!gw_core_uplink_netif("ETHERNET")) {
+    ESP_LOGE(TAG, "R4B Ethernet controller unavailable");
+    boot_healthy = false;
+  }
+  if (gw_core_network_restore_failed()) {
+    ESP_LOGE(TAG, "R4B saved network could not be applied");
+    boot_healthy = false;
+  }
+  if (!boot_healthy && rollback_unconfirmed_image())
+    return;
+#endif
   err = gw_authority_init();
   if (err != ESP_OK)
     ESP_LOGW(TAG, "Manufacturing capability evidence unavailable; new "
@@ -80,30 +115,19 @@ void app_main(void) {
   cJSON_Delete(current);
 #endif
 #if CONFIG_GW_SETUP_BUTTON_GPIO >= 0
-  gpio_config_t button = {.pin_bit_mask = 1ULL << CONFIG_GW_SETUP_BUTTON_GPIO,
-                          .mode = GPIO_MODE_INPUT,
-                          .pull_up_en = GPIO_PULLUP_ENABLE,
-                          .pull_down_en = GPIO_PULLDOWN_DISABLE,
-                          .intr_type = GPIO_INTR_DISABLE};
-  if (gpio_config(&button) != ESP_OK) {
-    ESP_LOGE(TAG, "Configured setup input unavailable");
+#if CONFIG_GW_BOARD_R4B_POE
+  if (!button_ready)
+#else
+  if (!setup_button_init())
+#endif
     return;
-  }
-  uint64_t pressed = 0;
-  bool handled = false;
+  gw_setup_button_t key = {0};
   for (;;) {
-    if (!gpio_get_level(CONFIG_GW_SETUP_BUTTON_GPIO)) {
-      if (!pressed)
-        pressed = gw_core_mono_ms();
-      if (!handled && gw_core_mono_ms() - pressed >= 3000) {
-        err = gw_provision_open_window(600);
-        if (err != ESP_OK)
-          ESP_LOGW(TAG, "Setup window rejected (%s)", esp_err_to_name(err));
-        handled = true;
-      }
-    } else {
-      pressed = 0;
-      handled = false;
+    if (gw_setup_button_update(&key, !gpio_get_level(CONFIG_GW_SETUP_BUTTON_GPIO),
+                               gw_core_mono_ms())) {
+      err = gw_provision_open_window(600);
+      if (err != ESP_OK)
+        ESP_LOGW(TAG, "Setup window rejected (%s)", esp_err_to_name(err));
     }
     vTaskDelay(pdMS_TO_TICKS(50));
   }

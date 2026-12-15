@@ -1,12 +1,14 @@
 # UART、双射频、Beacon 过滤和 GATT 人工测试交接
 
+**R4B 首板**　使用 ESP 0.3.1 和 nRF 0.3.0，按 [R4B 补充单](r4b-poe.md)核对 U21、AT2401C、时钟与工装。
+
 基线日期：2026-11-19；适用源码：本仓库 ESP/nRF 0.3.0、GW32-E2E-1.1、UART 文档1.2（线上帧 version=1）、BFLT-2.0。**本文件仅交接测试方法，所有用例初始状态均为「未执行」。没有在本轮连接串口、发射射频、调用平台、烧录或执行故障注入。**
 
 ## 1. 开始前的阻塞条件与记录
 
 1. nRF 尚无完整 NCS v3.2.1 目标 `west build/sysbuild` 和实板验收证据。先由构建负责人提供与实际板修订一致的产物、配置、SHA-256、链接内存报告及烧录记录。缺少时，涉及 nRF 实物的步骤记为 **BLOCKED：目标构建/烧录证据缺失**，不能用已通过的 host 测试代替。
 2. 自定义板默认 `CONFIG_GW_RADIO_VERIFIED=n`；ESP 的 `CONFIG_GW_NRF_RESET_BOARD_VERIFIED` 默认关闭。射频/FEM/时钟/电源及复位线板级验收、制造授权与实际驱动能力必须先分别放行。**本交接不要求也不授权直接把这些配置改成 y，不用 GPIO8 人工拉低绕过复位门控。** 缺少射频证据时只做允许的 UART 管理和平台离线预览，其余记阻塞。
-3. 核对实际网表后连接。该板基线：ESP TX GPIO17→nRF RX P1.05；nRF TX P1.04→ESP RX GPIO18；ESP RTS GPIO15→nRF CTS P1.07；nRF RTS P1.06→ESP CTS GPIO16。电平3.3 V CMOS，1,000,000 baud、8N1、硬件 RTS/CTS，CTS低允许发送。GPIO8接nRESET，正常为高阻。其他板版本不得照抄引脚。
+3. 核对实际网表后连接。该板基线：ESP TX GPIO17→nRF RX P1.05；nRF TX P1.04→ESP RX GPIO18；ESP RTS GPIO15→nRF CTS P1.07；nRF RTS P1.06→ESP CTS GPIO16。电平3.3 V CMOS，1,000,000 baud、8N1、硬件 RTS/CTS，CTS低允许发送。R4B 的 GPIO8 经 U21、R9 接 nRESET 与 H2-5，正常为输入释放。H2-4 为 SWDIO。其他板版本不得照抄引脚。
 4. 使用专用测试网关和作用域。保存当前完整扫描/广播目标、平台 revision、固件/板版本、boot ID、能力清单、授权范围。`GET .../configuration` 的 desired/reported 是补丁，**不是完整快照**；完整平台历史快照可用 `GET /api/v1/gateways/{gatewayId}/configuration-snapshot`，同时保存设备读回和实际状态。
 5. 整机模式由 ESP 独占 nRF UART；逻辑分析仪只被动采集。使用 `uart_probe.py` 主动测试时，须通过已审核的隔离接线断开 ESP 对此 UART 的驱动，并停止其管理，禁止两主机同时驱动 TX/RTS。独立 probe 不发送 CUSTODY，不能充当 ESP 持久队列。每次 CLI 调用建立新 link ID，但不复位 nRF。
 6. 准备可编程 BLE 广播/GATT 对端、原始空口抓包设备、双向 UART/流控采集、设备日志、平台任务/原始事件导出。精确500 ms、50/150 ms、未知RSSI、接收队列拥塞、驱动错误及协议故障需要能控制时间戳/输入/失败点的夹具和可追溯测试构建；没有时相应子项记阻塞。不要虚构仪器菜单或用手动点击声称精确时间。手机只可作为可选标准 BLE 测试客户端，**不是扫描/Beacon/GATT验收的必需业务端**；本篇不测 C05 的手机业务认证。

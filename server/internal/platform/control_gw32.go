@@ -32,6 +32,31 @@ func gw32ConnectionTask(op string, params map[string]any) bool {
 	return op == "GATT_CONNECT" || (op == "GATT_READ" || op == "GATT_WRITE") && Str(params, "connectionRef") == ""
 }
 
+func gw32GattCapabilities(g map[string]any, op string, params map[string]any) error {
+	if e := gw32Profile(g); e != nil {
+		return e
+	}
+	radio := gw32Radio(params)
+	if radio != "NRF54" && radio != "ESP32" {
+		return Problem(422, "INVALID_RADIO", "radio must be NRF54 or ESP32")
+	}
+	if e := gw32Require(g, radio+"_BLE_GATT_CENTRAL"); e != nil {
+		return e
+	}
+	if op == "GATT_SUBSCRIBE" || op == "GATT_UNSUBSCRIBE" {
+		if e := gw32Require(g, radio+"_BLE_GATT_NOTIFY", "GW32_CAPTURE_CONTEXT_1"); e != nil {
+			return e
+		}
+	}
+	if len(Obj(params, "autoTrigger")) > 0 {
+		if op != "GATT_CONNECT" || radio != "NRF54" {
+			return Problem(422, "INVALID_AUTO_TRIGGER", "automatic connections require NRF54")
+		}
+		return gw32Require(g, "GW32_CAPTURE_CONTEXT_1", "NRF54_BLE_GATT_SERVICE_DISCOVERY")
+	}
+	return nil
+}
+
 func (a *App) validateGW32Task(ctx context.Context, tx *sql.Tx, g map[string]any, op string, params map[string]any) error {
 	if op == "PERIPHERAL_NOTIFY" || op == "PERIPHERAL_DISCONNECT" {
 		return a.validatePeripheralTask(ctx, tx, g, op, params)
@@ -57,31 +82,12 @@ func (a *App) validateGW32Task(ctx context.Context, tx *sql.Tx, g map[string]any
 	if !gw32Model(g) && !extended {
 		return nil
 	}
-	if e := gw32Profile(g); e != nil {
+	if e := gw32GattCapabilities(g, op, params); e != nil {
 		return e
 	}
 	radio := gw32Radio(params)
-	if radio != "NRF54" && radio != "ESP32" {
-		return Problem(422, "INVALID_RADIO", "radio must be NRF54 or ESP32")
-	}
-	if e := gw32Require(g, radio+"_BLE_GATT_CENTRAL"); e != nil {
-		return e
-	}
 	if !gw32Range(params["timeoutMs"], 100, 30000) {
 		return Problem(422, "INVALID_TIMEOUT", "GATT timeout must be 100..30000 ms")
-	}
-	if op == "GATT_SUBSCRIBE" || op == "GATT_UNSUBSCRIBE" {
-		if e := gw32Require(g, radio+"_BLE_GATT_NOTIFY", "GW32_CAPTURE_CONTEXT_1"); e != nil {
-			return e
-		}
-	}
-	if auto := Obj(params, "autoTrigger"); len(auto) > 0 {
-		if op != "GATT_CONNECT" || radio != "NRF54" {
-			return Problem(422, "INVALID_AUTO_TRIGGER", "automatic connections require NRF54")
-		}
-		if e := gw32Require(g, "GW32_CAPTURE_CONTEXT_1", "NRF54_BLE_GATT_SERVICE_DISCOVERY"); e != nil {
-			return e
-		}
 	}
 	if op == "GATT_CONNECT" || op == "GATT_READ" || op == "GATT_WRITE" {
 		if gw32Peer(Str(params, "deviceAddress")) == "" || Str(params, "addressType") != "PUBLIC" && Str(params, "addressType") != "RANDOM" {
@@ -357,15 +363,35 @@ func (a *App) validateGW32NetworkProof(ctx context.Context, tx *sql.Tx, gateway 
 	if e != nil {
 		return "", e
 	}
-	after := gw32ApplyConfig(before, Obj(params, "configuration"))
-	next, old := Obj(after, "network"), Obj(before, "network")
+	patch := Obj(Obj(params, "configuration"), "network")
+	pre := Obj(params, "networkPrecondition")
+	old := Obj(before, "network")
+	baseKnown := true
+	if snapshot := Str(pre, "snapshotId"); snapshot != "" {
+		report, _, err := networkState(ctx, tx, gateway)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return "", err
+		}
+		if Str(report, "networkGeneration") == Str(pre, "expectedNetworkGeneration") && Str(report, "snapshotId") == snapshot {
+			old = Obj(report, "desiredLocalNetwork")
+		} else if networkSnapshotID(old) != snapshot {
+			// A newer report may arrive before the terminal result. It cannot
+			// describe this task's starting point. Use the order frozen in
+			// the command and require proof for every touched secondary.
+			baseKnown = false
+			if len(List(patch, "uplinkOrder")) == 0 {
+				return "NETWORK_PROBES_NOT_PERSISTED", nil
+			}
+		}
+	}
+	next := gw32Merge(old, patch)
 	required := map[string]bool{}
 	for i, v := range List(next, "uplinkOrder") {
 		name := "ethernet"
 		if v == "WIFI_STA" {
 			name = "wifiSta"
 		}
-		if i == 0 || Str(Obj(params, "networkPrecondition"), "resolutionToken") != "" || Hash(Obj(next, name)) != Hash(Obj(old, name)) {
+		if i == 0 || Str(pre, "resolutionToken") != "" || patch[name] != nil && (!baseKnown || Hash(Obj(next, name)) != Hash(Obj(old, name))) {
 			required[v.(string)] = true
 		}
 	}

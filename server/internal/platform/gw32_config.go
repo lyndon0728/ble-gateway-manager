@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net"
 	"regexp"
 	"strings"
@@ -483,7 +484,7 @@ func gw32Defaults() map[string]any {
 	radio := func() map[string]any {
 		return map[string]any{"scan": map[string]any{"enabled": false, "active": false, "intervalMs": int64(100), "windowMs": int64(50)}, "filters": map[string]any{}, "beaconRules": []any{}, "advertising": map[string]any{"enabled": false, "mode": "NONCONNECTABLE", "intervalMs": int64(100), "advDataBase64": "", "scanResponseBase64": ""}}
 	}
-	return map[string]any{"network": map[string]any{"uplinkOrder": []any{"ETHERNET"}, "ethernet": map[string]any{"enabled": true, "ipv4": map[string]any{"mode": "DHCP"}}, "wifiSta": map[string]any{"enabled": false}}, "radios": map[string]any{"nrf54": radio(), "esp32": radio()}}
+	return map[string]any{"network": map[string]any{"uplinkOrder": []any{"ETHERNET"}, "ethernet": map[string]any{"enabled": true, "ipv4": map[string]any{"mode": "DHCP"}}, "wifiSta": map[string]any{"enabled": false, "ipv4": map[string]any{"mode": "DHCP"}}}, "radios": map[string]any{"nrf54": radio(), "esp32": radio()}}
 }
 func gw32ApplyConfig(base, patch map[string]any) map[string]any {
 	out := gw32Merge(base, patch)
@@ -516,6 +517,49 @@ func (a *App) gw32Snapshot(ctx context.Context, tx *sql.Tx, gateway string, maxR
 	}
 	return snapshot, rows.Err()
 }
+
+// A complete network snapshot includes both interface objects, including
+// placeholders for drivers that are absent or not authorized on this board.
+// Validate every enabled interface, even if omitted from the routing order.
+func validateNetworkCapabilities(g, target, patch map[string]any) error {
+	for _, entry := range []struct{ name, capability string }{
+		{"ethernet", "NETWORK_ETHERNET"}, {"wifiSta", "NETWORK_WIFI_STA"},
+	} {
+		if gw32Has(g, entry.capability) {
+			continue
+		}
+		change := Obj(patch, entry.name)
+		disabledOnly := change["enabled"] == false && (len(change) == 1 ||
+			len(change) == 2 && Str(Obj(change, "ipv4"), "mode") == "DHCP")
+		if Obj(target, entry.name)["enabled"] == true || len(change) > 0 && !disabledOnly {
+			return gw32Require(g, entry.capability)
+		}
+	}
+	return nil
+}
+
+func (a *App) validateNetworkConfiguration(ctx context.Context, tx *sql.Tx, g, patch map[string]any) error {
+	id := Str(g, "gatewayId")
+	state, _, err := networkState(ctx, tx, id)
+	base := Obj(state, "desiredLocalNetwork")
+	if errors.Is(err, sql.ErrNoRows) {
+		// Only legacy gateways without a network report use the historical
+		// Ethernet/DHCP default and their verified configuration patches.
+		snapshot, e := a.gw32Snapshot(ctx, tx, id, 1<<62)
+		if e != nil {
+			return e
+		}
+		base = Obj(snapshot, "network")
+	} else if err != nil {
+		return err
+	}
+	target := gw32Merge(base, patch)
+	if err = validateNetworkCapabilities(g, target, patch); err != nil {
+		return err
+	}
+	return validateCompleteNetwork(target)
+}
+
 func (a *App) validateGatewayConfiguration(ctx context.Context, tx *sql.Tx, g map[string]any, c map[string]any) error {
 	if e := ValidateGatewayConfiguration(c); e != nil {
 		return e
@@ -528,60 +572,14 @@ func (a *App) validateGatewayConfiguration(ctx context.Context, tx *sql.Tx, g ma
 	if e := gw32Profile(g); e != nil {
 		return e
 	}
+	if network {
+		return a.validateNetworkConfiguration(ctx, tx, g, Obj(c, "network"))
+	}
 	before, e := a.gw32Snapshot(ctx, tx, Str(g, "gatewayId"), 1<<62)
 	if e != nil {
 		return e
 	}
 	after := gw32ApplyConfig(before, c)
-	if network {
-		if _, ok := Obj(c, "network")["ethernet"]; ok {
-			if e = gw32Require(g, "NETWORK_ETHERNET"); e != nil {
-				return e
-			}
-		}
-		if _, ok := Obj(c, "network")["wifiSta"]; ok {
-			if e = gw32Require(g, "NETWORK_WIFI_STA"); e != nil {
-				return e
-			}
-		}
-		m := Obj(after, "network")
-		if e = gw32NetworkShape(m); e != nil {
-			return e
-		}
-		for _, name := range []string{"ethernet", "wifiSta"} {
-			iface := Obj(m, name)
-			if enabled, _ := iface["enabled"].(bool); enabled {
-				if len(Obj(iface, "ipv4")) == 0 {
-					return gw32Invalid("enabled interface requires ipv4 configuration")
-				}
-				if name == "wifiSta" && (Str(iface, "ssid") == "" || Str(iface, "security") == "" || Str(iface, "credentialRef") == "") {
-					return gw32Invalid("enabled Wi-Fi requires SSID, security and credentialRef")
-				}
-			}
-		}
-		for _, v := range List(m, "uplinkOrder") {
-			name, cap := "ethernet", "NETWORK_ETHERNET"
-			if v == "WIFI_STA" {
-				name = "wifiSta"
-				cap = "NETWORK_WIFI_STA"
-			}
-			iface := Obj(m, name)
-			enabled, _ := iface["enabled"].(bool)
-			if !enabled {
-				return gw32Invalid("uplinkOrder references a disabled interface")
-			}
-			if e = gw32Require(g, cap); e != nil {
-				return e
-			}
-			if len(Obj(iface, "ipv4")) == 0 {
-				return gw32Invalid("enabled uplink requires ipv4 configuration")
-			}
-			if name == "wifiSta" && (Str(iface, "ssid") == "" || Str(iface, "security") == "" || Str(iface, "credentialRef") == "") {
-				return gw32Invalid("enabled Wi-Fi requires SSID, security and device-local credentialRef")
-			}
-		}
-		return nil
-	}
 	if radios {
 		for target, raw := range Obj(c, "radios") {
 			patch := raw.(map[string]any)

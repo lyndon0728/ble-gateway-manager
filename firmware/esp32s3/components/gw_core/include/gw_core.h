@@ -48,6 +48,9 @@ typedef struct {
 typedef esp_err_t (*gw_network_probe_fn)(const gw_network_probe_t *, void *ctx);
 
 esp_err_t gw_core_init(void);
+/* Volatile failure to apply a committed network. No change to its identity,
+ * revision or saved credentials. A disconnected cable is not an apply error. */
+bool gw_core_network_restore_failed(void);
 void gw_core_set_probe_handler(gw_network_probe_fn callback, void *ctx);
 uint64_t gw_core_mono_ms(void);
 void gw_core_set_local_window_deadline(uint64_t deadline_mono_ms);

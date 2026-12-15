@@ -2,8 +2,6 @@ package platform
 
 import (
 	"database/sql"
-	"encoding/json"
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -186,6 +184,9 @@ func autoRuleView(id string, rev, created int64, req map[string]any) map[string]
 	m["createdAt"] = Timestamp(created)
 	return m
 }
+
+var autoConnectCapabilities = []string{"GW32_CONTROL_PROFILE_1", "GW32_CAPTURE_CONTEXT_1", "GATT_CONNECT", "NRF54_BLE_GATT_CENTRAL", "NRF54_BLE_GATT_SERVICE_DISCOVERY"}
+
 func (a *App) authorizeAutoRule(r *http.Request, p *Principal, req map[string]any) error {
 	var scope, state string
 	e := a.Management.QueryRowContext(r.Context(), "SELECT scope_id,state FROM ble_peers WHERE peer_id=? AND namespace_id=?", Str(req, "peerId"), a.Config.NamespaceID).Scan(&scope, &state)
@@ -202,23 +203,15 @@ func (a *App) authorizeAutoRule(r *http.Request, p *Principal, req map[string]an
 			return Problem(404, "GATEWAY_NOT_FOUND", "gateway unavailable")
 		}
 		if enabled {
-			var caps, model, life string
-			if e := a.Management.QueryRowContext(r.Context(), "SELECT capabilities_json,model,lifecycle FROM gateways WHERE gateway_id=?", g).Scan(&caps, &model, &life); e != nil {
+			view, e := a.gatewayView(r.Context(), a.Management, g)
+			if e != nil {
 				return e
 			}
-			if life != "active" || !(model == "GW32I33V2" || strings.HasPrefix(model, "GW32I33V2-")) {
+			if Str(view, "state") != "ACTIVE" || !gw32Model(view) {
 				return Problem(422, "AUTO_CONNECT_UNSUPPORTED", "active GW32 gateway required")
 			}
-			var capabilities []string
-			if json.Unmarshal([]byte(caps), &capabilities) != nil {
-				return errors.New("invalid gateway capabilities")
-			}
-			have := map[string]bool{}
-			for _, c := range capabilities {
-				have[c] = true
-			}
-			for _, c := range []string{"GW32_CONTROL_PROFILE_1", "GW32_CAPTURE_CONTEXT_1", "GATT_CONNECT", "NRF54_BLE_GATT_CENTRAL", "NRF54_BLE_GATT_SERVICE_DISCOVERY"} {
-				if !have[c] {
+			for _, c := range autoConnectCapabilities {
+				if !gw32Has(view, c) {
 					return Problem(422, "AUTO_CONNECT_UNSUPPORTED", "gateway lacks "+c)
 				}
 			}
